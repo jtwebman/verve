@@ -1,3 +1,4 @@
+mod callers;
 mod check;
 mod compare;
 mod context;
@@ -25,6 +26,7 @@ const USAGE: &str = "usage:
   verve why FILE OBLIGATION [--json]                    which facts a proven obligation needs
   verve impact FILE FUNC CLAUSE [--json]                which proofs need one of FUNC's clauses
   verve examples FILE FUNC [--json]                     edge-case examples to show the human
+  verve callers FILE FUNC [--json]                      every call of FUNC and whether it meets requires
   verve mutants FILE FUNC [--json]                      break FUNC's code; list changes its contract misses
   verve learn [TOPIC]                                   print the language card";
 
@@ -64,6 +66,7 @@ fn main() {
         ["mutants", file, func] => mutants::cmd_mutants(file, func, flag("--json")),
         ["why", file, obligation] => why::cmd_why(file, obligation, flag("--json")),
         ["examples", file, func] => examples::cmd_examples(file, func, flag("--json")),
+        ["callers", file, func] => callers::cmd_callers(file, func, flag("--json")),
         ["impact", file, func, clause] => why::cmd_impact(file, func, clause, flag("--json")),
         ["report", old, new] => compare::cmd_report(old, new, flag("--json")),
         ["compare", old, new] => compare::cmd_compare(old, new, None, flag("--json")),

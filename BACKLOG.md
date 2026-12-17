@@ -67,7 +67,8 @@ Exit (from `plan.md`): the overdraft demo runs end to end with change reports an
 - [ ] Approved rules (mechanism done: `verve compare APPROVED CURRENT` checks every function and fails on any weakening; still open: where the approved copy lives and how a human approves): a protected record of the approved contracts. `verve check` fails a change that weakens an approved rule (narrower inputs, weaker guarantee, dropped clause) unless a human approved it. How the human approves is an open question.
 - [x] `inconsistent` status: after a replayed ensures disproof, a checked proof that no result meets every ensures on that input; `conflict` names the clauses involved (demo step 3).
 - [x] Overdraft demo script (test `overdraft_demo_end_to_end`, files in `tests/demo`): the five steps from `plan.md` as a scripted CLI session with the expected outputs, run by the tests.
-- [x] Budgeted context: `verve context FILE FUNC [--budget=N]` (plan.md "Holes and context"). Still open from that section: `callers`, `guarantees`, `history`.
+- [x] Budgeted context: `verve context FILE FUNC [--budget=N]` (plan.md "Holes and context"). Still open from that section: `guarantees`, `history`.
+- [x] `verve callers FILE FUNC`: every call site and the status of each callee `requires` there.
 - [x] `verve examples FILE FUNC`: the solver proposes inputs on and next to each comparison's edge and at each parameter's extremes (small values first); the interpreter checks `requires` and the edge, and gives every result.
 - [ ] `verve examples`: also cover comparisons over `let`ed names, call results and `result` (bind lets and calls in the solver's view, as the VC does).
 - [x] `verve impact FILE FUNC CLAUSE`: every proven obligation in the program that has the clause as a fact, proven again without it: needs it (confirmed counterexample), doesn't (checked proof) or unsettled.

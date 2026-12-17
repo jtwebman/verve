@@ -1766,3 +1766,71 @@ fn examples_show_the_edges() {
         "{rows:#?}"
     );
 }
+
+/// `verve callers`: every call site, with each callee `requires` checked there.
+#[test]
+fn callers_lists_each_call() {
+    let ev = scratch("callers");
+    std::fs::create_dir_all(&ev).unwrap();
+    let file = ev.join("c.vv");
+    std::fs::write(
+        &file,
+        "fn h(x: i64) -> i64\n    requires pos: x > 0\n    requires x < 100\n{ x }\n\
+         fn f(x: i64) -> i64\n    requires x > 0 && x < 50\n{ h(x) + h(x + 1) }\n\
+         fn g(x: i64) -> i64\n{ h(x) }\n\
+         fn k(x: i64) -> i64\n{ x }\n\
+         fn m(x: i64) -> i64\n{ h(x) + todo }\n",
+    )
+    .unwrap();
+    let run = |func: &str| {
+        let out = Command::new(BIN)
+            .arg("callers")
+            .arg(&file)
+            .args([func, "--json"])
+            .env("VERVE_EVIDENCE", &ev)
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            serde_json::from_slice::<Value>(&out.stdout).ok(),
+        )
+    };
+    let (code, sites) = run("h");
+    assert_eq!(code, Some(0));
+    let sites = sites.unwrap();
+    let summary: Vec<Value> = sites
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            let reqs: Vec<Value> = s["requires"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|q| json!([q["clause"], q["status"]]))
+                .collect();
+            json!([s["caller"], s["call"], reqs])
+        })
+        .collect();
+    let both = |s: &str| json!([["requires.pos", s], ["requires[1]", s]]);
+    assert_eq!(
+        summary,
+        vec![
+            json!(["f", "h(x)", both("proven")]),
+            json!(["f", "h(x + 1)", both("proven")]),
+            json!(["g", "h(x)", both("disproven")]),
+            // A caller with a hole isn't checked yet: each clause says so.
+            json!(["m", "h(x)", both("unchecked")]),
+        ]
+    );
+    assert!(
+        sites[3]["requires"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("has a hole")
+    );
+    // A broken call carries the input that breaks it.
+    assert_eq!(sites[2]["requires"][0]["inputs"], json!({"x": 0}));
+    assert_eq!(run("k"), (Some(0), Some(json!([]))));
+    assert_eq!(run("nope").0, Some(2));
+}

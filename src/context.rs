@@ -20,7 +20,7 @@ fn contract(src: &str, f: &Func) -> String {
 }
 
 /// Call sites of `callee` in `f`, as source spans.
-fn calls_to(f: &Func, callee: &str) -> Vec<(usize, usize)> {
+pub(crate) fn calls_to(f: &Func, callee: &str) -> Vec<(usize, usize)> {
     let mut out = vec![];
     crate::check::walk(&f.body, &mut |e| {
         if matches!(&e.kind, ExprKind::Call(n, _) if n == callee) {
