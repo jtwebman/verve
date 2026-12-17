@@ -133,6 +133,32 @@ pub fn prove(t: &Tools, smt: &str) -> Outcome {
     first
 }
 
+/// A model of `smt` from the solver, with no proof: for proposing inputs, which callers must
+/// check in the interpreter. Nothing is stored. `None` when it's unsat, there's no answer, or
+/// the solver is off.
+pub fn model(t: &Tools, smt: &str) -> Option<HashMap<String, String>> {
+    use std::io::Write;
+    if !t.solver {
+        return None;
+    }
+    let mut child = Command::new(&t.cvc5)
+        .args(["--lang=smt2", "--dump-models"])
+        .arg(format!("--tlimit={}", t.timeout_ms))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    // Written from another thread so a solver that answers early can't block us both.
+    let mut stdin = child.stdin.take()?;
+    let input = smt.to_string();
+    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+    let out = child.wait_with_output().ok()?;
+    let _ = writer.join();
+    let text = String::from_utf8_lossy(&out.stdout);
+    (text.lines().next().map(str::trim) == Some("sat")).then(|| parse_model(&text))
+}
+
 /// One cvc5 run on `problem` (with `extra` options), its proof checked by Carcara.
 fn solve(
     t: &Tools,

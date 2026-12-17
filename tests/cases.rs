@@ -1640,3 +1640,119 @@ fn impact_lists_proofs_that_need_a_clause() {
     assert_eq!(impact(&file, "h", "ensures.nope").0, Some(2));
     assert_eq!(impact(&file, "nope", "ensures[0]").0, Some(2));
 }
+
+/// `verve examples`: edge cases the solver proposes and the interpreter checks and runs.
+#[test]
+fn examples_show_the_edges() {
+    let ev = scratch("examples");
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/report/new.vv");
+    let out = Command::new(BIN)
+        .arg("examples")
+        .arg(&file)
+        .args(["withdraw", "--json"])
+        .env("VERVE_EVIDENCE", &ev)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let rows: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let rows = rows.as_array().unwrap();
+    // The solver picks the inputs; what they mean is fixed.
+    let row = |label: &str| {
+        rows.iter()
+            .find(|r| r["edges"].to_string().contains(label))
+            .unwrap_or_else(|| panic!("no example {label}: {rows:#?}"))
+    };
+    // Exactly at the -$50 floor: accepted, ending at -5000.
+    let r = row("\"on the edge of `balance >= amount - 5000`");
+    assert_eq!(r["result"], json!([true, -5000]), "{r}");
+    // One cent past it: rejected, the balance unchanged.
+    let r = row("\"one below the edge of `balance >= amount - 5000`");
+    assert_eq!(r["result"], json!([false, r["inputs"]["balance"]]), "{r}");
+    // Every example meets `requires` (amount > 0, balance >= -5000).
+    for r in rows {
+        assert!(r["inputs"]["amount"].as_i64().unwrap() > 0, "{r}");
+        assert!(r["inputs"]["balance"].as_i64().unwrap() >= -5000, "{r}");
+        assert!(!r["edges"].as_array().unwrap().is_empty());
+    }
+    // Edges are confirmed in the interpreter: a comparison that never runs (behind `x == 0 ||`)
+    // or can't reach its edge (no valid `1 / x` is 42) gets no example; a `let` that reuses a
+    // parameter's name is not the parameter.
+    let other = ev.join("e.vv");
+    std::fs::create_dir_all(&ev).unwrap();
+    std::fs::write(
+        &other,
+        "fn f(x: i64, y: i64) -> bool\n    requires x == 0 || 1 / x == 42\n    requires x == 0 || y > 5\n{ true }\n\
+         fn g(x: (i64, i64)) -> bool\n    requires { let x: i64 = 0; x == 0 }\n{ true }\n\
+         fn h(x: i64) -> bool\n    requires x >= 42 && x <= 50\n{ let x: i64 = 0; true }\n\
+         fn m(x: i64, y: i64) -> bool\n    requires 10 / x == 5 || y == 42\n{ true }\n\
+         fn n(x: i64) -> bool\n{ (x == 42, x).1 > (42, x + 9223372036854775807).0 }\n\
+         fn q(x: i64) -> bool\n{ let skip: bool = true; let b: bool = skip || 1 / 0 == 0; x == 42 }\n\
+         fn o(x: i64, y: i64) -> bool\n{ let n: i64 = 9223372036854775807 - y + 1; x == 42 }\n\
+         fn r(x: i64, y: i64) -> i64\n    ensures x == 42 ==> y > 0\n{ 9223372036854775807 - y + 1 }\n\
+         fn k(x: i64) -> bool\n{ let z: i64 = 100 / x; x == // \u{1b}[2J\n 0 }\n",
+    )
+    .unwrap();
+    let ex = |func: &str| {
+        let out = Command::new(BIN)
+            .arg("examples")
+            .arg(&other)
+            .args([func, "--json"])
+            .env("VERVE_EVIDENCE", &ev)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let text = ex("f").to_string();
+    assert!(text.contains("on the edge of `x == 0`"), "{text}");
+    assert!(!text.contains("y > 5") && !text.contains("1 / x"), "{text}");
+    assert_eq!(ex("g"), json!([]));
+    // A guard that must be false still needs a value: `10 / x` at x = 0 doesn't reach `y == 42`.
+    let m = ex("m");
+    assert!(
+        m.as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["inputs"]["y"] == json!(42)
+                && r["inputs"]["x"] != json!(0)
+                && r["edges"].to_string().contains("on the edge of `y == 42`")),
+        "{m:#}"
+    );
+    // Two comparisons with the same solver problem each get their own check: the outer one
+    // overflows, the inner `x == 42` doesn't.
+    let text = ex("n").to_string();
+    assert!(text.contains("on the edge of `x == 42`"), "{text}");
+    // A guard over a `let`ed name says nothing about whether its right side runs.
+    let text = ex("q").to_string();
+    assert!(text.contains("on the edge of `x == 42`"), "{text}");
+    // The solver avoids overflow on the way in the body.
+    let text = ex("o").to_string();
+    assert!(text.contains("on the edge of `x == 42`"), "{text}");
+    // ... and before `ensures`, which only runs when the body returns.
+    let text = ex("r").to_string();
+    assert!(text.contains("on the edge of `x == 42`"), "{text}");
+    // A `let` in the body doesn't hide the parameter in the contract.
+    let text = ex("h").to_string();
+    assert!(
+        text.contains("on the edge of `x >= 42`") && text.contains("on the edge of `x <= 50`"),
+        "{text}"
+    );
+    // `x == 0` never runs at x = 0 (the `let` divides by zero first), but runs one off it.
+    let text = ex("k").to_string();
+    assert!(
+        !text.contains("\"on the edge of `x ==") && text.contains("\"one below the edge of `x =="),
+        "{text}"
+    );
+    // Control characters in the source are shown escaped.
+    assert!(
+        !text.contains('\u{1b}') && text.contains("\\\\u{1b}"),
+        "{text}"
+    );
+
+    // The extreme the plan asks for: a huge withdrawal is rejected, balance unchanged.
+    assert!(
+        rows.iter()
+            .any(|r| r["inputs"]["amount"] == json!(i64::MAX) && r["result"][0] == json!(false)),
+        "{rows:#?}"
+    );
+}

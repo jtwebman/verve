@@ -7,6 +7,7 @@
 use crate::check::{I64_MAX, I64_MIN, walk};
 use crate::syntax::*;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// Bumped whenever the meaning of an obligation changes; part of every evidence hash.
 pub const SEMANTICS: &str = "verve-ir-4";
@@ -403,6 +404,16 @@ impl Gen<'_> {
         c
     }
 
+    /// A term of `f` in exact math, outside any clause (a division's divisor goal isn't
+    /// collected: the caller says when it has a value).
+    fn exact_term(&mut self, f: &Func, e: &Expr, env: &HashMap<String, T>) -> T {
+        let (wd, guards) = (self.wd.take(), self.guards.replace(vec![]));
+        let t = self.tr(f, e, env, &[], false);
+        self.guards = guards;
+        self.wd = wd;
+        t
+    }
+
     /// `pc` extended by `cond`. Inside `clause` or the function's own contract, when the
     /// extended path guards a division (`guards_division`), the whole path becomes one fresh
     /// Bool constant, so each divisor's guard names it instead of copying it (`a1 && a2 && ...`
@@ -770,6 +781,521 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
     }
 }
 
+/// What an edge-case problem from `edges` asks for.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Edge {
+    /// The comparison at this span with its left side minus its right side equal to `diff`
+    /// (-1, 0 or 1).
+    Cmp { lo: usize, hi: usize, diff: i128 },
+    /// This integer parameter equal to this value.
+    Param(String, i128),
+}
+
+/// Where a comparison is: in a `requires` clause, the body (code math) or an `ensures` clause.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Root {
+    Requires,
+    Body,
+    Ensures,
+}
+
+/// Something that runs before a comparison on its way.
+pub enum Step<'a> {
+    /// A guard (`&&`, `||`, `==>`, `if`) that must have this value.
+    Guard(&'a Expr, bool),
+    /// An earlier operand or argument that must have a value.
+    Ran(&'a Expr),
+    /// A `let` whose value must exist; the name is bound from here on.
+    Let(&'a str, &'a Expr),
+}
+
+/// The way to a comparison: its last step and the way before that. Comparisons share the
+/// steps they have in common, so paths take memory in proportion to the program.
+pub struct Path<'a> {
+    pub step: Step<'a>,
+    pub before: Option<Rc<Path<'a>>>,
+}
+
+// Dropped one link at a time: a long path dropped recursively would overflow the stack.
+impl Drop for Path<'_> {
+    fn drop(&mut self) {
+        let mut next = self.before.take();
+        while let Some(rc) = next {
+            next = match Rc::try_unwrap(rc) {
+                Ok(mut p) => p.before.take(),
+                Err(_) => None,
+            };
+        }
+    }
+}
+
+/// The steps of a path, first to last.
+pub fn steps<'p, 'a>(mut at: Option<&'p Rc<Path<'a>>>) -> Vec<&'p Step<'a>> {
+    let mut out = vec![];
+    while let Some(p) = at {
+        out.push(&p.step);
+        at = p.before.as_ref();
+    }
+    out.reverse();
+    out
+}
+
+/// A comparison's two sides, the way to it, and where it is.
+#[derive(Clone)]
+pub struct Comparison<'a> {
+    pub a: &'a Expr,
+    pub b: &'a Expr,
+    pub path: Option<Rc<Path<'a>>>,
+    pub root: Root,
+}
+
+/// One edge-case problem: its models are proposed inputs.
+pub struct EdgeProblem<'a> {
+    pub edge: Edge,
+    /// Every other integer parameter limited to within the limit of zero (readable examples).
+    pub small: bool,
+    /// What it asks for, over the names in the shared start.
+    pub want: String,
+    pub cmp: Option<Comparison<'a>>,
+}
+
+/// The edge-case problems for one function. Each problem's text is built only when asked
+/// for, so they take memory in proportion to the function.
+pub struct Edges<'a> {
+    /// What every problem starts with.
+    pre: String,
+    /// Each integer parameter and the name for "it's within the limit".
+    limits: Vec<(String, String)>,
+    pub problems: Vec<EdgeProblem<'a>>,
+}
+
+impl Edges<'_> {
+    /// The full text of one problem.
+    pub fn smt(&self, ep: &EdgeProblem) -> String {
+        let mut s = self.pre.clone();
+        if ep.small {
+            for (n, c) in &self.limits {
+                if !matches!(&ep.edge, Edge::Param(m, _) if m == n) {
+                    s += &format!("(assert {c})\n");
+                }
+            }
+        }
+        s + &format!("(assert {})\n(check-sat)\n", ep.want)
+    }
+}
+
+/// Walks a function for comparisons, with the solver's condition for reaching each. Every
+/// node is visited once and its conditions are named, so the problems grow with the program.
+struct EdgeWalk<'a> {
+    g: Gen<'a>,
+    f: &'a Func,
+    env: HashMap<String, T>,
+    /// Translations of expressions over the parameters alone, by span: the same span always
+    /// means the same thing.
+    ints: HashMap<(usize, usize), String>,
+    bools: HashMap<(usize, usize), String>,
+    /// Names bound by the `let`s in scope.
+    bound: Vec<&'a str>,
+    /// Each comparison, its node, the condition for reaching it with both sides having
+    /// values, and its sides.
+    found: Vec<(Comparison<'a>, &'a Expr, String, String, String)>,
+}
+
+impl<'a> EdgeWalk<'a> {
+    /// Over the parameters alone: no name a `let` in scope has bound, no call, no `result`.
+    fn params_only(&self, e: &Expr) -> bool {
+        let mut ok = true;
+        walk(e, &mut |x| match &x.kind {
+            ExprKind::Var(n) => {
+                ok &= self.f.params.iter().any(|(m, _)| m == n) && !self.bound.contains(&n.as_str())
+            }
+            ExprKind::Result | ExprKind::Call(..) | ExprKind::Hole | ExprKind::Block(..) => {
+                ok = false
+            }
+            _ => {}
+        });
+        ok
+    }
+
+    /// The exact value of an integer expression over the parameters, built from its parts'
+    /// names (each part is translated once).
+    fn int(&mut self, x: &Expr) -> Option<String> {
+        if let Some(t) = self.ints.get(&(x.lo, x.hi)) {
+            return Some(t.clone());
+        }
+        if !self.params_only(x) {
+            return None;
+        }
+        let t = match &x.kind {
+            ExprKind::Binary(op @ (BinOp::Div | BinOp::Rem), a, b) => {
+                let (ta, tb) = (self.int(a)?, self.int(b)?);
+                self.g.div(x, &[], *op, &ta, &tb, false)
+            }
+            ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub | BinOp::Mul), a, b) => {
+                let (ta, tb) = (self.int(a)?, self.int(b)?);
+                if *op == BinOp::Mul && !is_const(&ta) && !is_const(&tb) {
+                    self.g.nonlinear = true;
+                }
+                let sym = match op {
+                    BinOp::Add => "+",
+                    BinOp::Sub => "-",
+                    _ => "*",
+                };
+                self.name_int(format!("({sym} {ta} {tb})"))
+            }
+            ExprKind::Unary(UnOp::Neg, a) => {
+                let ta = self.int(a)?;
+                self.name_int(format!("(- {ta})"))
+            }
+            ExprKind::If(c, a, b) => {
+                let (tc, ta, tb) = (self.bool(c)?, self.int(a)?, self.int(b)?);
+                self.name_int(format!("(ite {tc} {ta} {tb})"))
+            }
+            _ => self.g.exact_term(self.f, x, &self.env).s().to_string(),
+        };
+        self.ints.insert((x.lo, x.hi), t.clone());
+        Some(t)
+    }
+
+    /// `t` as a fresh named integer.
+    fn name_int(&mut self, t: String) -> String {
+        let c = self.g.declare("edge_n", &Ty::I64).s().to_string();
+        self.g.fact(Why::Def, format!("(= {c} {t})"));
+        c
+    }
+
+    /// The value of a Boolean expression over the parameters, as a name. `&&`, `||`, `==>`
+    /// and `!` are built from their parts' names.
+    fn bool(&mut self, x: &Expr) -> Option<String> {
+        if let Some(t) = self.bools.get(&(x.lo, x.hi)) {
+            return Some(t.clone());
+        }
+        let t = match &x.kind {
+            ExprKind::Bool(b) => b.to_string(),
+            ExprKind::Unary(UnOp::Not, a) => format!("(not {})", self.bool(a)?),
+            ExprKind::Binary(op @ (BinOp::And | BinOp::Or | BinOp::Implies), a, b) => {
+                let (a, b) = (self.bool(a)?, self.bool(b)?);
+                let t = match op {
+                    BinOp::And => format!("(and {a} {b})"),
+                    BinOp::Or => format!("(or {a} {b})"),
+                    _ => format!("(or (not {a}) {b})"),
+                };
+                self.name(t)
+            }
+            ExprKind::Binary(op, a, b) if a.ty.as_ref().is_some_and(Ty::is_int) => {
+                let (ta, tb) = (self.int(a)?, self.int(b)?);
+                let t = match op {
+                    BinOp::Eq => format!("(= {ta} {tb})"),
+                    BinOp::Ne => format!("(not (= {ta} {tb}))"),
+                    BinOp::Lt => format!("(< {ta} {tb})"),
+                    BinOp::Le => format!("(<= {ta} {tb})"),
+                    BinOp::Gt => format!("(> {ta} {tb})"),
+                    _ => format!("(>= {ta} {tb})"),
+                };
+                self.name(t)
+            }
+            ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), a, b)
+                if a.ty.as_ref() == Some(&Ty::Bool) =>
+            {
+                let (ta, tb) = (self.bool(a)?, self.bool(b)?);
+                let t = format!("(= {ta} {tb})");
+                self.name(if *op == BinOp::Eq {
+                    t
+                } else {
+                    format!("(not {t})")
+                })
+            }
+            ExprKind::If(c, a, b) => {
+                let (tc, ta, tb) = (self.bool(c)?, self.bool(a)?, self.bool(b)?);
+                self.name(format!("(ite {tc} {ta} {tb})"))
+            }
+            _ if self.params_only(x) => {
+                let t = self.g.exact_term(self.f, x, &self.env).s().to_string();
+                self.name(t)
+            }
+            _ => return None,
+        };
+        self.bools.insert((x.lo, x.hi), t.clone());
+        Some(t)
+    }
+
+    /// `t` as a fresh named Bool.
+    fn name(&mut self, t: String) -> String {
+        let c = self.g.declare("edge", &Ty::Bool).s().to_string();
+        self.g.fact(Why::Def, format!("(= {c} {t})"));
+        c
+    }
+
+    /// All of `parts`, as one name (or `true`), so it's never copied as a whole.
+    fn all(&mut self, parts: Vec<String>) -> String {
+        let parts: Vec<String> = parts.into_iter().filter(|p| p != "true").collect();
+        match parts.len() {
+            0 => "true".into(),
+            1 if !parts[0].contains([' ', '(']) => parts[0].clone(),
+            _ => self.name(and(&parts)),
+        }
+    }
+
+    /// The path and the solver's condition after `step`, whose expression has a value when
+    /// `def` holds. The condition is `None` once a guard isn't over the parameters:
+    /// comparisons past it are skipped. Other steps the solver can't express are left to the
+    /// interpreter's check.
+    fn push(
+        &mut self,
+        step: Step<'a>,
+        path: &Option<Rc<Path<'a>>>,
+        cond: &Option<String>,
+        def: String,
+    ) -> (Option<Rc<Path<'a>>>, Option<String>) {
+        let cond = match (cond, &step) {
+            (None, _) => None,
+            (Some(c), Step::Guard(x, v)) => self.bool(x).map(|t| {
+                // It has a value, and that value is `v`.
+                let t = if *v { t } else { format!("(not {t})") };
+                self.all(vec![c.clone(), def, t])
+            }),
+            (Some(c), _) => Some(self.all(vec![c.clone(), def])),
+        };
+        if let Step::Let(n, _) = step {
+            self.bound.push(n);
+        }
+        let path = Some(Rc::new(Path {
+            step,
+            before: path.clone(),
+        }));
+        (path, cond)
+    }
+
+    /// Walks `e`, reached on `path` under `cond`. Returns when `e` has a value: divisors
+    /// nonzero, guarded operands with values, and in the body every arithmetic result within
+    /// i64; `true` where that can't be said.
+    fn walk(
+        &mut self,
+        e: &'a Expr,
+        path: &Option<Rc<Path<'a>>>,
+        cond: &Option<String>,
+        root: Root,
+    ) -> String {
+        match &e.kind {
+            ExprKind::Binary(op, a, b) => {
+                let da = self.walk(a, path, cond, root);
+                let step = match op {
+                    BinOp::And | BinOp::Implies => Step::Guard(a, true),
+                    BinOp::Or => Step::Guard(a, false),
+                    _ => Step::Ran(a),
+                };
+                let (p2, c2) = self.push(step, path, cond, da.clone());
+                let db = self.walk(b, &p2, &c2, root);
+                let def = match op {
+                    BinOp::And | BinOp::Implies | BinOp::Or if db != "true" => match self.bool(a) {
+                        Some(va) if *op == BinOp::Or => {
+                            vec![da.clone(), format!("(or {va} {db})")]
+                        }
+                        Some(va) => vec![da.clone(), format!("(or (not {va}) {db})")],
+                        // Whether the right side runs can't be said here.
+                        None => vec![da.clone()],
+                    },
+                    BinOp::Div | BinOp::Rem => match self.int(b) {
+                        Some(vb) => vec![da.clone(), db.clone(), format!("(not (= {vb} 0))")],
+                        None => vec![da.clone(), db.clone()],
+                    },
+                    _ => vec![da.clone(), db.clone()],
+                };
+                let mut def = def;
+                if root == Root::Body
+                    && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div)
+                    && let Some(t) = self.int(e)
+                {
+                    def.push(in_range(&t));
+                }
+                let def = self.all(def);
+                if let Some(c) = cond
+                    && matches!(
+                        op,
+                        BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne
+                    )
+                    && a.ty.as_ref().is_some_and(Ty::is_int)
+                    && let (Some(x), Some(y)) = (self.int(a), self.int(b))
+                {
+                    let reach = self.all(vec![c.clone(), def.clone()]);
+                    let cmp = Comparison {
+                        a,
+                        b,
+                        path: path.clone(),
+                        root,
+                    };
+                    self.found.push((cmp, e, reach, x, y));
+                }
+                def
+            }
+            ExprKind::If(c, t, f) => {
+                let dc = self.walk(c, path, cond, root);
+                let mut ds = vec![];
+                for (v, x) in [(true, t), (false, f)] {
+                    let (p2, c2) = self.push(Step::Guard(c, v), path, cond, dc.clone());
+                    ds.push(self.walk(x, &p2, &c2, root));
+                }
+                let branch = match self.bool(c) {
+                    _ if ds.iter().all(|d| d == "true") => "true".into(),
+                    Some(vc) => format!("(ite {vc} {} {})", ds[0], ds[1]),
+                    None => "true".into(),
+                };
+                self.all(vec![dc, branch])
+            }
+            ExprKind::Unary(UnOp::Neg, a) if root == Root::Body => {
+                let da = self.walk(a, path, cond, root);
+                match self.int(e) {
+                    Some(t) => self.all(vec![da, in_range(&t)]),
+                    None => da,
+                }
+            }
+            ExprKind::Unary(_, a) | ExprKind::Field(a, _) => self.walk(a, path, cond, root),
+            ExprKind::Pair(a, b) => {
+                let da = self.walk(a, path, cond, root);
+                let (p2, c2) = self.push(Step::Ran(a), path, cond, da.clone());
+                let db = self.walk(b, &p2, &c2, root);
+                self.all(vec![da, db])
+            }
+            ExprKind::Call(_, args) => {
+                let (mut path, mut cond) = (path.clone(), cond.clone());
+                let mut defs = vec![];
+                for a in args {
+                    let d = self.walk(a, &path, &cond, root);
+                    (path, cond) = self.push(Step::Ran(a), &path, &cond, d.clone());
+                    defs.push(d);
+                }
+                self.all(defs)
+            }
+            ExprKind::Block(lets, body) => {
+                let outer = self.bound.len();
+                let (mut path, mut cond) = (path.clone(), cond.clone());
+                let mut defs = vec![];
+                for l in lets {
+                    let d = self.walk(&l.value, &path, &cond, root);
+                    (path, cond) = self.push(Step::Let(&l.name, &l.value), &path, &cond, d.clone());
+                    defs.push(d);
+                }
+                defs.push(self.walk(body, &path, &cond, root));
+                self.bound.truncate(outer);
+                self.all(defs)
+            }
+            _ => "true".into(),
+        }
+    }
+}
+
+/// Problems whose models are edge-case inputs for `f` (for `verve examples`): inputs that meet
+/// `requires` (as clauses with values) with one comparison reached (everything on its way has
+/// a value, and its guards the right ones) exactly on its edge or one off, or one integer
+/// parameter at an extreme. Each comes twice: first with every integer parameter within
+/// `small` of zero, then without that limit. Only comparisons of integers whose sides and
+/// guards use parameters alone count (no `result`, no `let`ed name, no call). Returns the
+/// start all problems share, and the problems. The models are proposals: the caller checks
+/// every input, and every edge, in the interpreter.
+pub fn edges<'a>(p: &'a Program, f: &'a Func, small: i128) -> Edges<'a> {
+    let mut g = Gen {
+        prog: p,
+        decls: vec![],
+        goals: vec![],
+        ran: vec![],
+        why: vec![],
+        holes: vec![],
+        lets: vec![],
+        calls: HashMap::new(),
+        fresh: 0,
+        nonlinear: false,
+        wd: None,
+        wd_clause: (false, 0),
+        guards: None,
+    };
+    let mut env = HashMap::new();
+    let mut facts = vec![];
+    let mut ints = vec![];
+    for (n, ty) in &f.params {
+        let v = g.declare(&format!("v_{n}"), ty);
+        ranges(&v, ty, &mut facts);
+        if let T::S(c) = &v
+            && ty.is_int()
+        {
+            ints.push((n.clone(), c.clone()));
+        }
+        env.insert(n.clone(), v);
+    }
+    for r in &f.requires {
+        let t = g.clause(f, r, &env);
+        facts.push(t);
+    }
+    let mut w = EdgeWalk {
+        g,
+        f,
+        env,
+        ints: HashMap::new(),
+        bools: HashMap::new(),
+        bound: vec![],
+        found: vec![],
+    };
+    let start = Some("true".to_string());
+    for r in &f.requires {
+        w.walk(r, &None, &start, Root::Requires);
+    }
+    // `ensures` is only reached when the body returns.
+    let returns = Some(w.walk(&f.body, &None, &start, Root::Body));
+    for q in &f.ensures {
+        w.walk(q, &None, &returns, Root::Ensures);
+    }
+    let mut wants: Vec<(Edge, String, Option<Comparison>)> = vec![];
+    for (cmp, e, reach, x, y) in std::mem::take(&mut w.found) {
+        for diff in [-1, 0, 1] {
+            let want = [reach.clone(), format!("(= (- {x} {y}) {})", lit(diff))];
+            let edge = Edge::Cmp {
+                lo: e.lo,
+                hi: e.hi,
+                diff,
+            };
+            wants.push((edge, and(&want), Some(cmp.clone())));
+        }
+    }
+    for (n, c) in &ints {
+        for v in [I64_MIN, -1, 0, 1, I64_MAX] {
+            let want = format!("(= {c} {})", lit(v));
+            wants.push((Edge::Param(n.clone(), v), want, None));
+        }
+    }
+    let mut g = w.g;
+    let limits: Vec<(String, String)> = ints
+        .iter()
+        .map(|(n, c)| {
+            let b = g.declare(&format!("small_{n}"), &Ty::Bool).s().to_string();
+            let t = format!("(= {b} (<= {} {c} {}))", lit(-small), lit(small));
+            g.fact(Why::Def, t);
+            (n.clone(), b)
+        })
+        .collect();
+    facts.extend(g.ran.iter().cloned());
+    let logic = if g.nonlinear { "QF_NIA" } else { "QF_LIA" };
+    let pre = format!("(set-logic {logic})\n{}\n", g.decls.join("\n"))
+        + &facts
+            .iter()
+            .map(|f| format!("(assert {f})\n"))
+            .collect::<String>();
+    let mut problems = vec![];
+    for (edge, want, cmp) in wants {
+        for small in [true, false] {
+            problems.push(EdgeProblem {
+                edge: edge.clone(),
+                small,
+                want: want.clone(),
+                cmp: cmp.clone(),
+            });
+        }
+    }
+    Edges {
+        pre,
+        limits,
+        problems,
+    }
+}
+
 /// SMT problems that compare two versions of one function's contract (bodies are ignored).
 /// Each problem is unsat exactly when the property in its comment holds.
 pub struct CompareVcs {
@@ -953,6 +1479,72 @@ mod tests {
             .flat_map(|f| generate(&p, f).obligations)
             .map(|o| o.smt.len())
             .sum()
+    }
+
+    #[test]
+    fn long_path_drops() {
+        let e = parse("fn f(x: i64) -> i64 { x }").unwrap().funcs[0]
+            .body
+            .clone();
+        let mut path = None;
+        for _ in 0..1_000_000 {
+            path = Some(Rc::new(Path {
+                step: Step::Ran(&e),
+                before: path,
+            }));
+        }
+        drop(path);
+    }
+
+    /// `verve examples` translates each expression once and names each path's condition, so
+    /// problem text grows with the program, not its square or cube: 200 `let`s each comparing
+    /// `x / 2` were over 10 GiB. Here 2000 guarded ones, a chain of 300 `||` (200 was 4.6 GiB), 3000 parameters (each
+    /// problem copied the others' limits) and 50 chains of 300 divisions (100 were over 2 GB when
+    /// each part was translated again inside every larger one) are a few MB.
+    #[test]
+    fn edge_problems_size() {
+        let src = format!(
+            "fn f(x: i64) -> bool\n{{\n{}    true\n}}\n",
+            (0..2000)
+                .map(|i| format!("    let a{i}: bool = x > {i} && x / 2 == {i};\n"))
+                .collect::<String>()
+        );
+        let chain = format!(
+            "fn f(x: i64) -> bool\n    requires {}\n{{ true }}\n",
+            (0..300)
+                .map(|i| format!("x / 2 == {i}"))
+                .collect::<Vec<_>>()
+                .join(" || ")
+        );
+        // Parsing a long chain needs more stack than a test thread has.
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let params = format!(
+                    "fn f({}) -> bool\n{{ true }}\n",
+                    (0..3000)
+                        .map(|i| format!("p{i}: i64"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                let divs = format!(
+                    "fn f(x: i64) -> bool\n{{\n{}    true\n}}\n",
+                    (0..50)
+                        .map(|i| format!("    let a{i}: bool = x{} == {i};\n", " / 2".repeat(300)))
+                        .collect::<String>()
+                );
+                for src in [src, chain, params, divs] {
+                    let mut p = parse(&src).unwrap();
+                    crate::check::check(&mut p).unwrap();
+                    let e = edges(&p, &p.funcs[0], 100);
+                    let bytes =
+                        e.pre.len() + e.problems.iter().map(|p| p.want.len()).sum::<usize>();
+                    assert!(bytes < 20_000_000, "{bytes}");
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     /// Contract division adds a constant factor, not a power: guards are stored once and

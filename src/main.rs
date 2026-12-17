@@ -1,6 +1,7 @@
 mod check;
 mod compare;
 mod context;
+mod examples;
 mod interp;
 mod mutants;
 mod prove;
@@ -23,6 +24,7 @@ const USAGE: &str = "usage:
   verve context FILE FUNC [--budget=N] [--json]         what to read to work on FUNC, within N tokens
   verve why FILE OBLIGATION [--json]                    which facts a proven obligation needs
   verve impact FILE FUNC CLAUSE [--json]                which proofs need one of FUNC's clauses
+  verve examples FILE FUNC [--json]                     edge-case examples to show the human
   verve mutants FILE FUNC [--json]                      break FUNC's code; list changes its contract misses
   verve learn [TOPIC]                                   print the language card";
 
@@ -61,6 +63,7 @@ fn main() {
         },
         ["mutants", file, func] => mutants::cmd_mutants(file, func, flag("--json")),
         ["why", file, obligation] => why::cmd_why(file, obligation, flag("--json")),
+        ["examples", file, func] => examples::cmd_examples(file, func, flag("--json")),
         ["impact", file, func, clause] => why::cmd_impact(file, func, clause, flag("--json")),
         ["report", old, new] => compare::cmd_report(old, new, flag("--json")),
         ["compare", old, new] => compare::cmd_compare(old, new, None, flag("--json")),
@@ -176,7 +179,7 @@ fn cmd_run(file: &str, func: &str, raw: &[&str]) -> i32 {
     }
 }
 
-fn describe_fail(src: &str, p: &Program, e: &Fail) -> String {
+pub(crate) fn describe_fail(src: &str, p: &Program, e: &Fail) -> String {
     let at = |lo: usize| {
         let (l, c) = line_col(src, lo);
         format!("{l}:{c}")
@@ -212,11 +215,25 @@ fn cmd_obligations(file: &str, func: &str) -> i32 {
     0
 }
 
-fn snippet(src: &str, lo: usize, hi: usize) -> String {
+/// Source text for display: one line, with control characters (a comment could hold
+/// terminal escapes) written out as escapes.
+pub(crate) fn snippet(src: &str, lo: usize, hi: usize) -> String {
     if lo == hi {
         return String::new();
     }
-    src[lo..hi].split_whitespace().collect::<Vec<_>>().join(" ")
+    src[lo..hi]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
 }
 
 fn hole_json(src: &str, h: &vc::Hole, f: &Func) -> Value {
@@ -271,7 +288,7 @@ fn cmd_holes(file: &str, as_json: bool) -> i32 {
 
 /// Rebuild typed values from a model, in declaration order of the params.
 /// Solver models are untrusted: every integer input must be a real i64.
-fn all_i64(args: &[Val]) -> bool {
+pub(crate) fn all_i64(args: &[Val]) -> bool {
     args.iter().all(|v| match v {
         Val::Int(n) => (check::I64_MIN..=check::I64_MAX).contains(n),
         Val::Bool(_) => true,
@@ -279,7 +296,7 @@ fn all_i64(args: &[Val]) -> bool {
     })
 }
 
-fn model_args(f: &Func, model: &std::collections::HashMap<String, String>) -> Vec<Val> {
+pub(crate) fn model_args(f: &Func, model: &std::collections::HashMap<String, String>) -> Vec<Val> {
     // Param consts are named v_<name>[.0|.1...]_<n>; read them back by prefix and type shape.
     f.params
         .iter()
