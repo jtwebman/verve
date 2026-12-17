@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  CVC5: cvc5-1.5.0
+  CARCARA_MAIN: d353dcb77f8c623ab1f4735539f704f32629a531
+  CARCARA_OLD: carcara-1.1.0
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # m1 scripts call ~/.local/bin/{cvc5,carcara-main,carcara}; verve and the tests use PATH.
+      - run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Carcara builds
+        id: carcara
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.local/bin/carcara-main
+            ~/.local/bin/carcara
+          key: carcara-${{ runner.os }}-${{ env.CARCARA_MAIN }}-${{ env.CARCARA_OLD }}
+
+      - name: Build Carcara (main and 1.1.0)
+        if: steps.carcara.outputs.cache-hit != 'true'
+        run: |
+          cargo install --locked --root ~/.local --git https://github.com/ufmg-smite/carcara --rev "$CARCARA_MAIN" carcara
+          mv ~/.local/bin/carcara ~/.local/bin/carcara-main
+          # 1.1.0 pins gmp-mpfr-sys 1.6.1, whose GMP configure fails under gcc's C23 default.
+          CFLAGS=-std=gnu17 cargo install --locked --root ~/.local --git https://github.com/ufmg-smite/carcara --tag "$CARCARA_OLD" carcara-cli
+
+      - name: Install cvc5
+        run: |
+          curl -fsSL -o /tmp/cvc5.zip "https://github.com/cvc5/cvc5/releases/download/$CVC5/cvc5-Linux-x86_64-static.zip"
+          unzip -q /tmp/cvc5.zip -d /tmp/cvc5
+          install /tmp/cvc5/*/bin/cvc5 ~/.local/bin/cvc5
+          cvc5 --version | head -1; carcara-main --version; carcara --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - run: cargo test
+      - run: bash m1/run.sh
