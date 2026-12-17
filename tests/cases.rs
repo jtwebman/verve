@@ -506,3 +506,60 @@ fn call_facts_stay_on_their_branch() {
     assert_eq!(status("f.call(need_pos).requires[0]"), "proven");
     assert_eq!(status("f.call(need_pos)#2.requires[0]"), "disproven");
 }
+
+/// `verve compare`: the overdraft change from plan.md's first demo. Every claim is either a
+/// checked proof or an example the interpreter confirmed against both contracts.
+#[test]
+fn compare_overdraft_change() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/compare");
+    let out = Command::new(BIN)
+        .args(["compare"])
+        .arg(dir.join("withdraw_old.vv"))
+        .arg(dir.join("withdraw_new.vv"))
+        .args(["withdraw", "--json"])
+        .env("VERVE_EVIDENCE", scratch("compare"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "a weakened rule must fail");
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(r["verdict"], "weakened", "{r:#}");
+    assert_eq!(r["newly_allowed_inputs"]["status"], "some");
+    assert_eq!(r["newly_rejected_inputs"]["status"], "none");
+    let clause = |list: &str, name: &str| {
+        r[list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["clause"] == name)
+            .unwrap_or_else(|| panic!("missing {name}"))
+            .clone()
+    };
+    let lost = clause("old_guarantees", "ensures.never_negative");
+    assert_eq!(lost["status"], "weakened");
+    assert!(lost["result"][1].as_i64().unwrap() < 0, "{lost}");
+    assert_eq!(
+        clause("old_guarantees", "ensures.reject_unchanged")["status"],
+        "kept"
+    );
+    assert_eq!(
+        clause("new_guarantees", "ensures.within_overdraft")["status"],
+        "already_implied"
+    );
+    assert_eq!(
+        clause("new_guarantees", "ensures.accept_within_limit")["status"],
+        "new"
+    );
+
+    // A version compared with itself is the same.
+    let same = Command::new(BIN)
+        .args(["compare"])
+        .arg(dir.join("withdraw_new.vv"))
+        .arg(dir.join("withdraw_new.vv"))
+        .args(["withdraw", "--json"])
+        .env("VERVE_EVIDENCE", scratch("compare-same"))
+        .output()
+        .unwrap();
+    assert_eq!(same.status.code(), Some(0));
+    let s: Value = serde_json::from_slice(&same.stdout).unwrap();
+    assert_eq!(s["verdict"], "same", "{s:#}");
+}

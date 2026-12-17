@@ -544,3 +544,101 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
         callees,
     }
 }
+
+/// SMT problems that compare two versions of one function's contract (bodies are ignored).
+/// Each problem is unsat exactly when the property in its comment holds.
+pub struct CompareVcs {
+    /// Unsat iff every input the new `requires` allows, the old one allowed too.
+    pub newly_allowed: String,
+    /// Unsat iff every input the old `requires` allowed, the new one allows too.
+    pub newly_rejected: String,
+    /// Per old `ensures` clause (its name, problem): unsat iff, on inputs both allow, the new
+    /// `ensures` together imply it (the old guarantee is kept).
+    pub old_clauses: Vec<(String, String)>,
+    /// Per new `ensures` clause: unsat iff, on inputs both allow, the old `ensures` already
+    /// imply it (so it adds no new guarantee).
+    pub new_clauses: Vec<(String, String)>,
+}
+
+/// Compare `old_f` and `new_f`, which must take the same parameter types (matched by position)
+/// and return the same type.
+pub fn compare(old_f: &Func, new_p: &Program, new_f: &Func) -> Result<CompareVcs, String> {
+    let sig = |f: &Func| {
+        (
+            f.params.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>(),
+            f.ret.clone(),
+        )
+    };
+    if sig(old_f) != sig(new_f) {
+        return Err("the two versions take or return different types".into());
+    }
+    // Contracts can't call functions, so `new_p` serves to translate both versions.
+    let mut g = Gen {
+        prog: new_p,
+        decls: vec![],
+        goals: vec![],
+        ran: vec![],
+        holes: vec![],
+        lets: vec![],
+        calls: HashMap::new(),
+        fresh: 0,
+        nonlinear: false,
+    };
+    let (mut old_env, mut new_env) = (HashMap::new(), HashMap::new());
+    let mut facts = vec![];
+    for ((on, _), (nn, ty)) in old_f.params.iter().zip(&new_f.params) {
+        let v = g.declare(&format!("v_{nn}"), ty);
+        ranges(&v, ty, &mut facts);
+        old_env.insert(on.clone(), v.clone());
+        new_env.insert(nn.clone(), v);
+    }
+    let r = g.declare("result", &new_f.ret);
+    ranges(&r, &new_f.ret, &mut facts);
+    old_env.insert("result".into(), r.clone());
+    new_env.insert("result".into(), r);
+    let mut terms = |f: &Func, env: &HashMap<String, T>, es: &[Expr]| -> Vec<String> {
+        es.iter()
+            .map(|e| g.tr(f, e, env, &[], false).s().to_string())
+            .collect()
+    };
+    let old_req = terms(old_f, &old_env, &old_f.requires);
+    let new_req = terms(new_f, &new_env, &new_f.requires);
+    let old_ens = terms(old_f, &old_env, &old_f.ensures);
+    let new_ens = terms(new_f, &new_env, &new_f.ensures);
+    facts.extend(g.ran.iter().cloned()); // `let`s inside contracts
+    let logic = if g.nonlinear { "QF_NIA" } else { "QF_LIA" };
+    let pre: String = format!("(set-logic {logic})\n{}\n", g.decls.join("\n"))
+        + &facts
+            .iter()
+            .map(|f| format!("(assert {f})\n"))
+            .collect::<String>();
+    let query = |asserts: &[String]| {
+        pre.clone()
+            + &asserts
+                .iter()
+                .map(|a| format!("(assert {a})\n"))
+                .collect::<String>()
+            + "(check-sat)\n"
+    };
+    let both = [and(&old_req), and(&new_req)];
+    let clause = |i: usize, f: &Func, given: &[String], t: &str| {
+        let mut a = both.to_vec();
+        a.extend(given.iter().cloned());
+        a.push(format!("(not {t})"));
+        (f.ensures_name(i), query(&a))
+    };
+    Ok(CompareVcs {
+        newly_allowed: query(&[and(&new_req), format!("(not {})", and(&old_req))]),
+        newly_rejected: query(&[and(&old_req), format!("(not {})", and(&new_req))]),
+        old_clauses: old_ens
+            .iter()
+            .enumerate()
+            .map(|(i, t)| clause(i, old_f, &new_ens, t))
+            .collect(),
+        new_clauses: new_ens
+            .iter()
+            .enumerate()
+            .map(|(i, t)| clause(i, new_f, &old_ens, t))
+            .collect(),
+    })
+}

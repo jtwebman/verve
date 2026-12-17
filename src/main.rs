@@ -1,4 +1,5 @@
 mod check;
+mod compare;
 mod interp;
 mod prove;
 mod syntax;
@@ -14,6 +15,7 @@ const USAGE: &str = "usage:
   verve run FILE FUNC ARGS...                           run a function on the interpreter
   verve holes FILE [--json]                             list unfinished `todo`s
   verve obligations FILE FUNC                           list a function's proof obligations
+  verve compare OLD NEW FUNC [--json]                   how FUNC's contract changed (proven or replayed)
   verve learn [TOPIC]                                   print the language card";
 
 const CARD: &str = include_str!("../docs/card.md");
@@ -36,6 +38,7 @@ fn main() {
         ["run", file, func, rest @ ..] => cmd_run(file, func, rest),
         ["holes", file] => cmd_holes(file, flag("--json")),
         ["obligations", file, func] => cmd_obligations(file, func),
+        ["compare", old, new, func] => compare::cmd_compare(old, new, func, flag("--json")),
         ["learn"] => {
             print!("{CARD}");
             0
@@ -252,11 +255,19 @@ fn all_i64(args: &[Val]) -> bool {
 
 fn model_args(f: &Func, model: &std::collections::HashMap<String, String>) -> Vec<Val> {
     // Param consts are named v_<name>[.0|.1...]_<n>; read them back by prefix and type shape.
-    fn build(ty: &Ty, base: &str, model: &std::collections::HashMap<String, String>) -> Val {
+    f.params
+        .iter()
+        .map(|(n, t)| model_value(t, &format!("v_{n}"), model))
+        .collect()
+}
+
+/// The value of the constant(s) named `base` (`base_<n>`, pairs as `base.0_<n>`...) in a model.
+fn model_value(ty: &Ty, base: &str, model: &std::collections::HashMap<String, String>) -> Val {
+    {
         match ty {
             Ty::Pair(a, b) => Val::Pair(
-                Box::new(build(a, &format!("{base}.0"), model)),
-                Box::new(build(b, &format!("{base}.1"), model)),
+                Box::new(model_value(a, &format!("{base}.0"), model)),
+                Box::new(model_value(b, &format!("{base}.1"), model)),
             ),
             _ => {
                 let raw = model
@@ -276,10 +287,6 @@ fn model_args(f: &Func, model: &std::collections::HashMap<String, String>) -> Ve
             }
         }
     }
-    f.params
-        .iter()
-        .map(|(n, t)| build(t, &format!("v_{n}"), model))
-        .collect()
 }
 
 struct Report {
