@@ -1,11 +1,12 @@
+// Step 4 of plan.md's demo: overdraft up to $50 (5000 cents) replaces "can't go negative".
 type Cents = i64;
 
 fn withdraw(balance: Cents, amount: Cents) -> (bool, Cents)
-    requires positive: amount > 0 && amount <= 1000000000
-    requires start_ok: balance >= -5000 && balance <= 1000000000000
-    ensures within_overdraft: result.1 >= -5000
-    ensures accept_within_limit: balance - amount >= -5000 ==> result.0 && result.1 == balance - amount
+    requires positive: amount > 0
+    requires start_ok: balance >= -5000
+    ensures accept_exactly_within_limit: result.0 == (balance - amount >= -5000)
+    ensures debit_on_accept: result.0 ==> result.1 == balance - amount
     ensures reject_unchanged: !result.0 ==> result.1 == balance
 {
-    if balance - amount >= -5000 { (true, balance - amount) } else { (false, balance) }
+    if balance >= amount - 5000 { (true, balance - amount) } else { (false, balance) }
 }

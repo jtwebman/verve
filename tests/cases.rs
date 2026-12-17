@@ -542,11 +542,15 @@ fn compare_overdraft_change() {
         "kept"
     );
     assert_eq!(
-        clause("new_guarantees", "ensures.within_overdraft")["status"],
+        clause("old_guarantees", "ensures.accept_exactly_when_covered")["status"],
+        "weakened"
+    );
+    assert_eq!(
+        clause("new_guarantees", "ensures.debit_on_accept")["status"],
         "already_implied"
     );
     assert_eq!(
-        clause("new_guarantees", "ensures.accept_within_limit")["status"],
+        clause("new_guarantees", "ensures.accept_exactly_within_limit")["status"],
         "new"
     );
 
@@ -562,4 +566,74 @@ fn compare_overdraft_change() {
     assert_eq!(same.status.code(), Some(0));
     let s: Value = serde_json::from_slice(&same.stdout).unwrap();
     assert_eq!(s["verdict"], "same", "{s:#}");
+}
+
+fn compare_json(old: &str, new: &str, func: &str, ev: &Path) -> (i32, Value) {
+    let dir = scratch(&format!(
+        "cmp-{}",
+        ev.file_name().unwrap().to_str().unwrap()
+    ));
+    let (o, n) = (dir.join("old.vv"), dir.join("new.vv"));
+    std::fs::write(&o, old).unwrap();
+    std::fs::write(&n, new).unwrap();
+    let out = Command::new(BIN)
+        .arg("compare")
+        .arg(&o)
+        .arg(&n)
+        .args([func, "--json"])
+        .env("VERVE_EVIDENCE", ev)
+        .output()
+        .unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        serde_json::from_slice(&out.stdout).unwrap_or(Value::Null),
+    )
+}
+
+/// Narrower inputs are a weakening for callers; adding a guarantee is a strengthening.
+#[test]
+fn compare_narrower_and_stronger() {
+    let base = "fn f(x: i64) -> i64\n    requires x >= 0\n    ensures result >= 0\n{ x }\n";
+    let narrower =
+        "fn f(x: i64) -> i64\n    requires x >= 0 && x <= 10\n    ensures result >= 0\n{ x }\n";
+    let stronger = "fn f(x: i64) -> i64\n    requires x >= 0\n    ensures result >= 0\n    ensures result == x\n{ x }\n";
+    let (code, r) = compare_json(base, narrower, "f", &scratch("narrow"));
+    assert_eq!(
+        (code, r["verdict"].as_str()),
+        (1, Some("weakened")),
+        "{r:#}"
+    );
+    assert_eq!(r["newly_rejected_inputs"]["status"], "some");
+    assert!(r["newly_rejected_inputs"]["inputs"]["x"].as_i64().unwrap() > 10);
+    let (code, r) = compare_json(base, stronger, "f", &scratch("strong"));
+    assert_eq!(
+        (code, r["verdict"].as_str()),
+        (0, Some("strengthened")),
+        "{r:#}"
+    );
+    assert_eq!(r["new_guarantees"][1]["status"], "new");
+}
+
+/// A forged (here: empty) stored model must never become a compare example.
+#[test]
+fn compare_rejects_forged_examples() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/compare");
+    let old = std::fs::read_to_string(dir.join("withdraw_old.vv")).unwrap();
+    let new = std::fs::read_to_string(dir.join("withdraw_new.vv")).unwrap();
+    let ev = scratch("cmp-forged");
+    let (code, _) = compare_json(&old, &new, "withdraw", &ev);
+    assert_eq!(code, 1);
+    for e in std::fs::read_dir(&ev).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().is_some_and(|x| x == "model") {
+            std::fs::write(&p, "sat\n").unwrap();
+        }
+    }
+    let (code, r) = compare_json(&old, &new, "withdraw", &ev);
+    assert_eq!((code, r["verdict"].as_str()), (1, Some("unknown")), "{r:#}");
+    let text = r.to_string();
+    assert!(
+        !text.contains("\"weakened\"") && !text.contains("\"some\""),
+        "{r:#}"
+    );
 }
