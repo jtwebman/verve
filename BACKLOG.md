@@ -95,3 +95,7 @@ Decided 2026-12-17:
 
 - Out of memory: no proof can promise the machine has memory, so allocation is visible. A function that allocates declares it (`needs alloc`); each allocation returns ok or out-of-memory and the checker makes the caller handle both. Nothing is thrown. M8 resource bounds prove how much a request can allocate, so a program can reserve it up front and a bounded path can't fail partway.
 - Stack: recursion stays banned and loops don't grow the stack, so the maximum stack size stays computable before the program runs.
+
+## M7 notes (decided direction, 2026-12-17)
+
+- Shutdown and kill: assume a program can die at any instruction. A shutdown request (SIGTERM) arrives as a message to a process; its handler has a time limit, and M8 bounds prove it finishes within it with data rules intact. A hard kill (SIGKILL, crash, power loss) can't be caught, so every durable change is all-or-nothing (a transaction), rules about stored data are proven at every commit point, and recovery replays from recorded inputs under a supervisor.
