@@ -433,3 +433,33 @@ fn run_accepts_nested_pairs() {
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42");
 }
+
+/// A forged premise model (here: empty) must not make a premise count as reachable.
+#[test]
+fn forged_premise_models_are_rejected() {
+    let dir = scratch("premise-forged");
+    let file = dir.join("g.vv");
+    std::fs::write(
+        &file,
+        "fn g(x: i64) -> i64\n    ensures result > 5 ==> x > 5\n{ x }\n",
+    )
+    .unwrap();
+    let ev = dir.join("ev");
+    let (code, _, _) = check(&file, &ev, &[]);
+    assert_eq!(code, 0);
+    for e in std::fs::read_dir(&ev).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().is_some_and(|x| x == "model") {
+            std::fs::write(&p, "sat\n").unwrap();
+        }
+    }
+    let (code, r, _) = check(&file, &ev, &["--no-solver"]);
+    assert_ne!(code, 0, "{r:#}");
+    let premise = r["obligations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["obligation"] == "g.ensures[0].premise")
+        .expect("the premise check must be reported once it isn't ok");
+    assert_eq!(premise["status"], "unknown", "{premise}");
+}

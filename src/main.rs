@@ -390,10 +390,11 @@ fn obligation(
             let ExprKind::Binary(_, premise, _) = &f.ensures[*i].kind else {
                 unreachable!("premise obligations come from `A ==> B`")
             };
-            let replayed = all_i64(&args)
-                && matches!(interp::run(p, f, &args), Ok(Some(res))
-                    if interp::spec_holds(p, f, &args, &res, premise) == Ok(true));
-            let ok = replayed || (all_i64(&args) && prove::model_satisfies(&o.smt, &model));
+            // The cheap ground check first; the interpreter only when that can't confirm it.
+            let ok = all_i64(&args)
+                && (prove::model_satisfies(&o.smt, &model)
+                    || matches!(interp::run(p, f, &args), Ok(Some(res))
+                        if interp::spec_holds(p, f, &args, &res, premise) == Ok(true)));
             set(&mut d, "status", json!(if ok { "ok" } else { "unknown" }));
             if !ok {
                 set(
