@@ -1,0 +1,15 @@
+// Demo step 3: the human says a $1 withdrawal from $0 must succeed, but the old "can't go
+// negative" rule is still approved. The verifier shows the conflict.
+type Cents = i64;
+
+fn withdraw(balance: Cents, amount: Cents) -> (bool, Cents)
+    requires positive: amount > 0
+    requires start_ok: balance >= 0
+    ensures accept_exactly_when_covered: result.0 == (amount <= balance)
+    ensures debit_on_accept: result.0 ==> result.1 == balance - amount
+    ensures reject_unchanged: !result.0 ==> result.1 == balance
+    ensures never_negative: result.1 >= 0
+    ensures one_from_zero: balance == 0 && amount == 1 ==> result.0
+{
+    if amount <= balance { (true, balance - amount) } else { (false, balance) }
+}

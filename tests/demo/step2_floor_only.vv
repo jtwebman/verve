@@ -1,0 +1,25 @@
+// Demo step 2: "Let people overdraft $50" as a floor alone. The AI shows the gap: code that
+// rejects every overdraft still meets this contract, so the rule needs an "accept" side.
+type Cents = i64;
+
+fn withdraw(balance: Cents, amount: Cents) -> (bool, Cents)
+    requires positive: amount > 0
+    requires start_ok: balance >= -5000
+    ensures within_overdraft: result.1 >= -5000
+    ensures debit_on_accept: result.0 ==> result.1 == balance - amount
+    ensures reject_unchanged: !result.0 ==> result.1 == balance
+{
+    if amount <= balance { (true, balance - amount) } else { (false, balance) }
+}
+
+// Same contract, code that never allows an overdraft. No rule is broken; the verifier reports
+// `vacuous` because `debit_on_accept` never fires, which shows the gap.
+fn reject_all_overdrafts(balance: Cents, amount: Cents) -> (bool, Cents)
+    requires positive: amount > 0
+    requires start_ok: balance >= -5000
+    ensures within_overdraft: result.1 >= -5000
+    ensures debit_on_accept: result.0 ==> result.1 == balance - amount
+    ensures reject_unchanged: !result.0 ==> result.1 == balance
+{
+    (false, balance)
+}

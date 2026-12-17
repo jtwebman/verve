@@ -805,3 +805,99 @@ fn inconsistent_contract_names_the_conflict() {
             .any(|o| o["obligation"] == "ok_but_wrong.consistency")
     );
 }
+
+/// plan.md "First demo", end to end through the CLI: each step's files and the outputs the AI
+/// relies on. Step files are in tests/demo; the before/after contracts are tests/compare.
+#[test]
+fn overdraft_demo_end_to_end() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let old = root.join("tests/compare/withdraw_old.vv");
+    let new = root.join("tests/compare/withdraw_new.vv");
+    let run = |file: &Path, args: &[&str]| {
+        let out = Command::new(BIN)
+            .arg("run")
+            .arg(file)
+            .arg("withdraw")
+            .arg("--")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let funcs = |r: &Value| -> Vec<(String, String)> {
+        r["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| {
+                (
+                    f["name"].as_str().unwrap().into(),
+                    f["status"].as_str().unwrap().into(),
+                )
+            })
+            .collect()
+    };
+
+    // Step 1: can't go negative, and every covered withdrawal succeeds. Proven; $1 from $0
+    // fails and leaves the balance alone.
+    let (code, r, _) = check(&old, &scratch("demo1"), &[]);
+    assert_eq!(code, 0, "{r:#}");
+    assert_eq!(run(&old, &["0", "1"]), "(false, 0)");
+
+    // Step 2: a $50 floor alone still lets the program reject every overdraft. Nothing in the
+    // contract is broken, but the verifier flags it: the accept rule never fires (vacuous).
+    let (_, r, _) = check(
+        &root.join("tests/demo/step2_floor_only.vv"),
+        &scratch("demo2"),
+        &[],
+    );
+    assert!(
+        funcs(&r).contains(&("reject_all_overdrafts".into(), "vacuous".into())),
+        "{r:#}"
+    );
+
+    // Step 3: "$1 from $0 must succeed" conflicts with the approved rules.
+    let (_, r, _) = check(
+        &root.join("tests/demo/step3_conflict.vv"),
+        &scratch("demo3"),
+        &[],
+    );
+    assert_eq!(funcs(&r), vec![("withdraw".into(), "inconsistent".into())]);
+
+    // Step 4: the approved replacement is proven, and compare shows what changed: newly
+    // allowed balances, the dropped "never negative" rule, and the new accept rule.
+    let ev = scratch("demo4");
+    let (code, r, _) = check(&new, &ev, &[]);
+    assert_eq!(code, 0, "{r:#}");
+    let (code, c) = compare_json(
+        &std::fs::read_to_string(&old).unwrap(),
+        &std::fs::read_to_string(&new).unwrap(),
+        "withdraw",
+        &scratch("demo4-compare"),
+    );
+    assert_eq!((code, c["verdict"].as_str()), (1, Some("weakened")));
+    assert_eq!(c["newly_allowed_inputs"]["status"], "some");
+
+    // Step 5: the edge-case table on the interpreter, then the proofs replayed without the
+    // solver from the evidence step 4 stored.
+    for (start, amount, want) in [
+        ("0", "1", "(true, -1)"),
+        ("0", "5000", "(true, -5000)"),
+        ("0", "5001", "(false, 0)"),
+        ("-4900", "100", "(true, -5000)"),
+        ("-5000", "9223372036854775807", "(false, -5000)"),
+    ] {
+        assert_eq!(run(&new, &[start, amount]), want, "{start} - {amount}");
+    }
+    let (code, r, _) = check(&new, &ev, &["--no-solver"]);
+    assert_eq!(code, 0, "{r:#}");
+    assert!(
+        r["obligations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|o| o["status"] == "proven" && o["cached"] == true),
+        "{r:#}"
+    );
+}
