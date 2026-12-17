@@ -10,9 +10,28 @@ Humans ask the AI what a program does, why, and which guarantees survived a chan
 
 Second hypothesis: an AI can safely change a million-line program while reading only the contracts, decisions and code that matter. We measure how much context each change needs as the program grows.
 
+## Design principles
+
+- Define each operation and how to verify it before adding it. The core has no undefined behavior.
+- Keep the trusted base small. Prefer verified libraries for features the core can already express.
+- Give each operation one canonical spelling. Keep the core small enough to teach a fresh model in under 4,000 tokens.
+- Make failures easy to reproduce and repair. Measure first attempts and repairs across models.
+- Preserve approved human requirements independently of implementation changes.
+
+## MVP boundary
+
+| Stage | Milestones | Question |
+|---|---|---|
+| Research MVP | M1–M3 | Can a fresh AI turn English into a verified program, change a rule and catch a plausible mistake? |
+| Usable language | M4–M5 | Can we maintain, share and compile verified programs efficiently? |
+| Practical language | M6–M7 | Can we build applications with memory, external libraries and concurrency? |
+| Advanced guarantees | M8 onward | Can we verify data flows and resource bounds and explain production behavior? |
+
+The MVP ends at the interpreter. It needs pure functions, booleans, checked integers, distinct types, branches, pairs, contracts, independently replayable proofs and a CLI with an in-memory history. Everything after M3 can wait, including storage, fractional numbers and native code.
+
 ## First demo (end of M3)
 
-One pure withdrawal function, money in cents, run on the interpreter. Assume a valid account, a positive withdrawal and no fees.
+One pure withdrawal function, run on the interpreter. `Cents` is a distinct type over `i64`. Withdrawals are positive with no fees, and the starting balance already meets the current floor. When a rule changes, the AI compares old and new rules on the inputs both allow, and lists newly allowed balances separately.
 
 1. Human: "Accounts can't go negative." The AI confirms that taking $1 from $0 must fail and leave the balance alone. It also asks: "Must every withdrawal the balance covers succeed?" The human says yes, which gives a complete baseline.
 2. Human: "Let people overdraft $50." The AI points out that a $50 floor alone still lets the program reject every overdraft. A balance of zero or more passes both rules.
@@ -27,7 +46,18 @@ One pure withdrawal function, money in cents, run on the interpreter. Assume a v
 | $0 | $50.01 | Reject | $0 |
 | −$49 | $1 | Accept | −$50 |
 
-Passes when the interpreter matches the table, the checker proves the contract for all valid inputs, and a program that rejects every withdrawal fails to verify.
+The contract does its math on unbounded integers. The code checks `balance >= amount - 5000` before subtracting, so nothing can underflow. Test: a balance of −5,000 cents and a withdrawal of `i64::MAX` cents must be rejected, with the balance unchanged.
+
+The demo passes when the interpreter matches the table, the checker accepts the proof for all valid inputs, and the contract catches the broken versions below.
+
+### Testing the spec (M3)
+
+The approved contract must catch seven broken withdrawals: always accept, always reject, reject exactly at the floor, take one extra cent, change the balance on rejection, accept without debiting, and debit twice. Use small inputs so overflow can't hide the bug.
+
+- Each one must get a counterexample that replays in the interpreter. Timeouts and unsupported proofs are counted separately.
+- If one verifies anyway, look for a missing rule or a verifier bug.
+- Control: in a throwaway copy, delete the exact-debit rule and confirm "accept without debiting" now verifies. That shows the test can fail.
+- Never edit approved rules to make a test pass. Catching these seven doesn't prove the spec is complete.
 
 ## Decisions
 
@@ -39,7 +69,7 @@ Passes when the interpreter matches the table, the checker proves the contract f
 | Storage | SQLite on each machine. Everything works offline. A team server is "Later." |
 | Version control | Git for the compiler and tools. Verve programs use immutable graph objects, revisions and drafts. |
 | English interface | The AI drives a deterministic CLI. An MCP server can wrap it later. |
-| Numbers | Fixed-width ints and exact decimals. No floats in the core language. |
+| Numbers | Integers only for now: unbounded in contracts, checked `i64` in code. Fractional numbers (integers only, decimals or floats) are decided later. |
 | Memory | Ownership, limited borrowing and typed slices with proven bounds. Arenas maybe later. |
 | Recursion | None at first. Revisit structural recursion when self-hosting needs it. |
 
@@ -73,11 +103,10 @@ Every function declares `requires`, `ensures` and `needs` (effects). Start with 
 
 ### Types and numbers
 
-- **Distinct domain types.** `CustomerId` and `AccountId` can't be swapped, even if both are `u64`. Refinements like "positive amount" come in M6. Changeable business rules, like the overdraft limit, live in named contracts.
-- **Ints:** 8 to 64 bits, signed and unsigned. Overflow is a proof obligation.
-- **Decimals:** `dec(precision, scale)`, like SQL `NUMERIC`. Stored as a scaled integer, so proofs stay in integer math. Any operation that can lose digits (division, lowering scale, currency conversion) must name its rounding mode. `Money` is a distinct type over a decimal with its currency.
-- **No floats in the core.** Floats are inexact, hard to prove things about, and wrong for money. If a real need shows up (ML, graphics, audio, physics), add `f32`/`f64` as an opt-in with error bounds in the spec. JSON numbers parse to decimals.
+- **Distinct domain types.** `CustomerId` and `AccountId` can't be swapped, even if both are `u64`. Changeable business rules live in named contracts. Refinements like "positive amount" come in M6.
+- **Integers.** Start with `i64`. Add 8 to 64 bit widths, signed and unsigned, as needed. Every executed step and conversion is proven to fit. Integer division and remainder are explicit.
 - **Strings and bytes** come in M6: UTF-8 strings with proven valid encoding, and byte slices.
+- **Fractional numbers: decided later.** Options are integers only (cents and similar, with distinct types), exact decimals with explicit rounding, or opt-in floats with error bounds. Whatever we pick: no implicit conversions, no silent rounding, and the range is checked after rounding. Growing (unbounded) integers are a separate later question.
 
 ### Exact semantics
 
@@ -128,17 +157,13 @@ Every obligation has a stable reference. `verve check --json` gives the revision
 - **Typed holes.** Drafts can leave holes. `verve holes`, `verve obligations withdraw` and `verve check --partial` let the AI design contracts first and fill in bodies later. Callers of unfinished code stay "conditional." Reachable holes block release.
 - **Budgeted context.** `verve context withdraw --budget 4000` returns the body, types, contracts it depends on, what callers need, related decisions, examples and open obligations, all within the token budget. It lists what it left out, with references. The verifier always checks the full graph, whatever the AI read.
 - **Focused queries:** `verve why`, `callers`, `impact`, `guarantees`, `history`, `examples`.
-- **Proven standard library.** Start with checked math, decimals, min, max, clamp, ranges and common lemmas. Grow it with options, results, tuples, slices and collections. The AI can search it by the contract it needs.
+- **Proven standard library.** Start with checked integer math, min, max, clamp, ranges and common lemmas. Grow it with options, results, tuples, slices and collections. The AI can search it by the contract it needs.
 
 ### Teaching a model Verve
 
-No model has seen Verve. So we keep:
+`verve learn` prints a versioned language card under 4,000 tokens, generated from the compiler where possible. Topic views like `verve learn types`, `contracts` and `examples` go deeper. Every worked example comes with its English intent and is verified in CI.
 
-- a **language card**, a short reference that fits in a few thousand tokens,
-- a set of **worked examples** (verified programs plus their English intent),
-- **diagnostics** good enough to teach by themselves.
-
-Test: a fresh model with only the card and examples must write and verify new programs. Track that pass rate for every model and every language change. The text-view benchmark (below) picks the syntax that makes this easiest.
+Test (M3): a fresh model gets only the card, the examples, a new English task and CLI diagnostics. It must produce a verified program that also passes behavior checks written separately. Record token count, first-try result and repairs, and rerun on held-out tasks whenever the language or text view changes.
 
 ### Protecting approved rules
 
@@ -162,12 +187,10 @@ Real programs need TLS, crypto, syscalls and database drivers. Verve calls C-ABI
 
 Over time, replace assumed libraries with proven Verve ones, most important first.
 
-### Proven safety limits
+### Safety limits (M8)
 
-When no human reads code, the dangerous bugs are leaks and runaway costs. So contracts can also state:
-
-- **Information flow:** data labels like `secret` or `pii`, with proof that labeled data never reaches logs, network or storage unless a declared path allows it.
-- **Resource bounds:** upper limits on allocations, loop iterations and calls per request, proven like any other obligation.
+- **Information flow.** Prove that `secret` and `pii` data reach logs, network or storage only through declared paths. Foreign code is tracked as an assumption. Timing and other side channels are out of scope until they have a model.
+- **Resource bounds.** Prove limits on allocations, loop iterations and calls per request. Wall-clock time needs a separate timing model.
 
 ### Answering questions about a running program
 
@@ -227,20 +250,21 @@ Integration:
 |---|---|---|
 | M0 | Repo reset | Done. |
 | M1 | Proof feasibility | A checkable proof fragment is chosen for the demo, and counterexamples for broken variants are validated. |
-| M2 | Tiny typed IR, text view, interpreter, verifier | Semantics are written down. Pure functions with branches, checked int and decimal math, distinct types and pair returns verify. A broken program gets a useful diagnostic, mismatched evidence is rejected, and holes are tracked. First language card. |
-| M3 | English workflow through the CLI | The overdraft demo runs end to end with change reports and checked proofs. An unapproved weakening is blocked. A fresh model passes the language-card test. |
+| M2 | Tiny typed IR, text view, interpreter, verifier | Semantics are written down. Pure functions with booleans, branches, checked integers, distinct types and pair returns verify. A broken program gets a useful diagnostic, mismatched evidence is rejected, and drafts can track holes. Verify the first language card examples in CI. |
+| M3 | English workflow through the CLI | The overdraft demo runs end to end with change reports and checked proofs. Block an unapproved weakening. Replay counterexamples for all seven broken variants and run the weakened-contract control. A fresh model passes the language-card test. |
 | M4 | SQLite graph, proof cache and drafts | Context queries work by stable ID and budget. Proofs replay offline after restart. Several agents edit, preview, undo and integrate drafts in one folder. |
 | M5 | Wasm, x86-64 and arm64 together | Each output bundles its IR, contracts and certificates. All targets match the interpreter on examples, edge cases and generated inputs. Export and import on a fresh machine replay every proof. |
 | M6 | Memory, strings and a richer IR | Structs, loops, refinements, ownership, heap, slices, strings and bytes. Termination, bounds, borrowing and UTF-8 validity verify. |
 | M7 | Effects, foreign functions and concurrency | `needs` is enforced. Foreign functions work with `assumed` contracts in the trust report. Process and mailbox guarantees are defined before porting from v0. A failure replays from recorded inputs. |
 | M8 | Safety limits and runtime answers | Information-flow labels and resource bounds verify. `verve explain` traces a runtime event back to its intent. |
-| Later | | Translation validation. Self-hosting. Data migrations with proofs when stored types change. Opt-in floats if needed. A team server (Rust, then Verve) for sharing drafts and publishing across machines. |
+| Later | | Translation validation. Self-hosting. Data migrations with proofs when stored types change. Fractional numbers and growing integers. An optional team server backed by PostgreSQL (Rust, then Verve) for sharing drafts and publishing across machines. |
 
 The kernel design waits for M1, because its shape depends on the proof rules the demo really needs.
 
 ### M1 experiments
 
-- Get cvc5 proofs for signed and unsigned overflow, decimal scaling and rounding, comparisons, branches, contracts, loop invariants, termination and slice bounds. Include the withdrawal math and the conversion between machine and math integers. Write the verification conditions by hand, so this can start before the compiler exists.
+- Hand-write the withdrawal obligations before the compiler exists. Cover both floors, signed range checks, branches and the link between `i64` and unbounded integers. Replay a full cvc5 proof for the guarded subtraction, including the `i64::MAX` case.
+- Probes for unsigned overflow, loops, termination and slice bounds wait for the milestones that need them. They don't block the demo.
 - Break the withdrawal on purpose: `>` instead of `>=`, and a version that always rejects. Check that every returned counterexample really breaks the contract. Repeat with the interpreter in M2.
 - Check every Alethe certificate with Carcara. Record tool versions, rules used, unsupported steps, certificate size, solve time and replay time. The [cvc5 Alethe example](https://cvc5.github.io/docs-ci/docs-main/proofs/output_alethe.html) contains `hole` steps. Reject any step the checker can't justify. Confirm that tampered proofs, and proofs for a different obligation, fail.
 - If the demo needs unsupported rules, narrow the encoding or try another proof format. Write down the supported fragment and what's left out before designing the kernel.
@@ -253,6 +277,7 @@ Track:
 
 - correctness,
 - how often a wrong spec still verifies,
+- which broken variants yield counterexamples, verify or remain unresolved,
 - how many existing rules survive each change,
 - context used per change as the program grows,
 - repair attempts, time and tokens.
