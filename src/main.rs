@@ -472,7 +472,7 @@ fn obligation(
                     }
                     (Err(Fail::Overflow(lo, hi)), Kind::Range) => (*lo, *hi) == (o.lo, o.hi),
                     (Err(Fail::DivZero(lo, hi)), Kind::Divisor) => (*lo, *hi) == (o.lo, o.hi),
-                    (Err(Fail::Pre { at, callee, index }), Kind::CallPre(c, i)) => {
+                    (Err(Fail::Pre { at, callee, index }), Kind::CallPre(c, i, _)) => {
                         *at == o.lo && callee == c && index == i
                     }
                     _ => false,

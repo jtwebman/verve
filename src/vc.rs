@@ -39,7 +39,8 @@ pub enum Kind {
     /// A `/` or `%` that runs has a nonzero divisor.
     Divisor,
     /// A call meets the callee's `requires` clause i.
-    CallPre(String, usize),
+    /// (callee, clause, which call to that callee in this function: 1, 2, ...)
+    CallPre(String, usize, usize),
 }
 
 #[derive(Clone, Debug)]
@@ -93,6 +94,8 @@ struct Gen<'a> {
     holes: Vec<Hole>,
     /// `let`s in scope at the current point, innermost last.
     lets: Vec<(String, Ty)>,
+    /// How many calls to each callee so far, to name repeated calls apart.
+    calls: HashMap<String, usize>,
     fresh: usize,
     nonlinear: bool,
 }
@@ -167,6 +170,11 @@ impl Gen<'_> {
             }
             ExprKind::Call(name, args) => {
                 let callee = self.prog.func(name).unwrap();
+                let nth = {
+                    let n = self.calls.entry(name.clone()).or_insert(0);
+                    *n += 1;
+                    *n
+                };
                 let mut cenv = HashMap::new();
                 // The callee's contract was proven for i64 inputs only, so it's assumed only for those.
                 let mut reqs = Vec::new();
@@ -178,7 +186,7 @@ impl Gen<'_> {
                 for (i, r) in callee.requires.iter().enumerate() {
                     let t = self.tr(callee, r, &cenv, pc, false).s().to_string();
                     self.goals.push((
-                        Kind::CallPre(name.clone(), i),
+                        Kind::CallPre(name.clone(), i, nth),
                         e.lo,
                         e.hi,
                         pc.to_vec(),
@@ -410,6 +418,7 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
         ran: vec![],
         holes: vec![],
         lets: vec![],
+        calls: HashMap::new(),
         fresh: 0,
         nonlinear: false,
     };
@@ -474,9 +483,15 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
                 ranges += 1;
                 format!("{}.range[{}]", f.name, ranges - 1)
             }
-            Kind::CallPre(c, i) => format!(
-                "{}.call({c}).{}",
+            // The first call to `g` is `call(g)`; later ones are `call(g)#2`, `call(g)#3`, ...
+            Kind::CallPre(c, i, nth) => format!(
+                "{}.call({c}){}.{}",
                 f.name,
+                if *nth > 1 {
+                    format!("#{nth}")
+                } else {
+                    String::new()
+                },
                 p.func(c).unwrap().requires_name(*i)
             ),
             Kind::Divisor => {

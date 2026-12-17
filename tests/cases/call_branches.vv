@@ -1,0 +1,8 @@
+// expect: need_pos=proven f=disproven
+fn need_pos(x: i64) -> i64
+    requires x > 0
+{ x }
+
+fn f(x: i64) -> i64 {
+    if x > 5 { need_pos(x) } else { need_pos(x) }
+}

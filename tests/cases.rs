@@ -487,3 +487,22 @@ fn labels_name_obligations() {
     // With amount = 0 the call already stops at `positive`, so `floor_ok` can't be broken.
     assert_eq!(status("caller.call(withdraw).requires.floor_ok"), "proven");
 }
+
+/// A `requires` fact from a call on one branch must not help the other branch, and repeated
+/// calls to the same function get distinct names.
+#[test]
+fn call_facts_stay_on_their_branch() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cases/call_branches.vv");
+    let (_, r, _) = check(&file, &scratch("branches"), &[]);
+    let status = |name: &str| {
+        r["obligations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["obligation"] == name)
+            .unwrap_or_else(|| panic!("missing {name}: {r:#}"))["status"]
+            .clone()
+    };
+    assert_eq!(status("f.call(need_pos).requires[0]"), "proven");
+    assert_eq!(status("f.call(need_pos)#2.requires[0]"), "disproven");
+}
