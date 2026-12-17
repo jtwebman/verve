@@ -18,28 +18,73 @@ enum Answer {
     Unknown(String),
 }
 
-pub fn cmd_compare(old_file: &str, new_file: &str, func: &str, as_json: bool) -> i32 {
+/// Compare one function (`func`), or, with no `func`, every function in OLD: then a function
+/// that is missing from NEW or changed its types counts as weakened. Exit 0 only if nothing
+/// was weakened and every answer is checked.
+pub fn cmd_compare(old_file: &str, new_file: &str, func: Option<&str>, as_json: bool) -> i32 {
     let Ok((_, old_p)) = load(old_file) else {
         return 2;
     };
     let Ok((_, new_p)) = load(new_file) else {
         return 2;
     };
-    let (Some(old_f), Some(new_f)) = (old_p.func(func), new_p.func(func)) else {
-        eprintln!("`{func}` must exist in both files");
-        return 2;
-    };
-    let vcs = match vc::compare(old_f, &new_p, new_f) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("can't compare `{func}`: {e}");
-            return 2;
-        }
+    let names: Vec<&str> = match func {
+        Some(f) => vec![f],
+        None => old_p.funcs.iter().map(|f| f.name.as_str()).collect(),
     };
     let tools = prove::Tools::from_env(true);
+    let mut reports = vec![];
+    for name in names {
+        let report = match (old_p.func(name), new_p.func(name)) {
+            (Some(old_f), Some(new_f)) => match vc::compare(old_f, &new_p, new_f) {
+                Ok(vcs) => compare_one(&tools, &old_p, old_f, &new_p, new_f, &vcs),
+                Err(e) if func.is_none() => {
+                    json!({"function": name, "verdict": "weakened", "message": e})
+                }
+                Err(e) => {
+                    eprintln!("can't compare `{name}`: {e}");
+                    return 2;
+                }
+            },
+            (Some(_), None) if func.is_none() => {
+                json!({"function": name, "verdict": "weakened", "message": "removed"})
+            }
+            _ => {
+                eprintln!("`{name}` must exist in both files");
+                return 2;
+            }
+        };
+        if !as_json {
+            print_text(&report);
+        }
+        reports.push(report);
+    }
+    let ok = reports
+        .iter()
+        .all(|r| r["verdict"] == "same" || r["verdict"] == "strengthened");
+    if as_json {
+        let out = if func.is_some() {
+            reports.pop().unwrap()
+        } else {
+            json!({"ok": ok, "functions": reports})
+        };
+        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+    }
+    if ok { 0 } else { 1 }
+}
+
+fn compare_one(
+    tools: &prove::Tools,
+    old_p: &Program,
+    old_f: &Func,
+    new_p: &Program,
+    new_f: &Func,
+    vcs: &vc::CompareVcs,
+) -> Value {
+    let func = &new_f.name;
     let both = |args: &[Val]| {
-        interp::requires_hold(&old_p, old_f, args) == Ok(true)
-            && interp::requires_hold(&new_p, new_f, args) == Ok(true)
+        interp::requires_hold(old_p, old_f, args) == Ok(true)
+            && interp::requires_hold(new_p, new_f, args) == Ok(true)
     };
     let holds = |p: &Program, f: &Func, args: &[Val], r: &Val, i: usize| {
         interp::spec_holds(p, f, args, r, &f.ensures[i])
@@ -49,13 +94,13 @@ pub fn cmd_compare(old_file: &str, new_file: &str, func: &str, as_json: bool) ->
     };
 
     // Inputs only the new version allows, then only the old one.
-    let newly_allowed = answer(&tools, &vcs.newly_allowed, new_f, false, |a, _| {
-        interp::requires_hold(&new_p, new_f, a) == Ok(true)
-            && interp::requires_hold(&old_p, old_f, a) == Ok(false)
+    let newly_allowed = answer(tools, &vcs.newly_allowed, new_f, false, |a, _| {
+        interp::requires_hold(new_p, new_f, a) == Ok(true)
+            && interp::requires_hold(old_p, old_f, a) == Ok(false)
     });
-    let newly_rejected = answer(&tools, &vcs.newly_rejected, new_f, false, |a, _| {
-        interp::requires_hold(&old_p, old_f, a) == Ok(true)
-            && interp::requires_hold(&new_p, new_f, a) == Ok(false)
+    let newly_rejected = answer(tools, &vcs.newly_rejected, new_f, false, |a, _| {
+        interp::requires_hold(old_p, old_f, a) == Ok(true)
+            && interp::requires_hold(new_p, new_f, a) == Ok(false)
     });
     // Old guarantees: kept if the new `ensures` imply them on inputs both allow.
     let old_clauses: Vec<(String, Answer)> = vcs
@@ -63,9 +108,9 @@ pub fn cmd_compare(old_file: &str, new_file: &str, func: &str, as_json: bool) ->
         .iter()
         .enumerate()
         .map(|(i, (name, smt))| {
-            let a = answer(&tools, smt, new_f, true, |a, r| {
+            let a = answer(tools, smt, new_f, true, |a, r| {
                 let r = r.unwrap();
-                both(a) && all(&new_p, new_f, a, r) && holds(&old_p, old_f, a, r, i) == Ok(false)
+                both(a) && all(new_p, new_f, a, r) && holds(old_p, old_f, a, r, i) == Ok(false)
             });
             (name.clone(), a)
         })
@@ -76,9 +121,9 @@ pub fn cmd_compare(old_file: &str, new_file: &str, func: &str, as_json: bool) ->
         .iter()
         .enumerate()
         .map(|(i, (name, smt))| {
-            let a = answer(&tools, smt, new_f, true, |a, r| {
+            let a = answer(tools, smt, new_f, true, |a, r| {
                 let r = r.unwrap();
-                both(a) && all(&old_p, old_f, a, r) && holds(&new_p, new_f, a, r, i) == Ok(false)
+                both(a) && all(old_p, old_f, a, r) && holds(new_p, new_f, a, r, i) == Ok(false)
             });
             (name.clone(), a)
         })
@@ -123,23 +168,14 @@ pub fn cmd_compare(old_file: &str, new_file: &str, func: &str, as_json: bool) ->
             Answer::Unknown(m) => json!({"status": "unknown", "message": m}),
         }
     };
-    let report = json!({
+    json!({
         "function": func,
         "verdict": verdict,
         "newly_allowed_inputs": show(&newly_allowed, "none", "some"),
         "newly_rejected_inputs": show(&newly_rejected, "none", "some"),
         "old_guarantees": old_clauses.iter().map(|(n, a)| { let mut d = show(a, "kept", "weakened"); d["clause"] = json!(n); d }).collect::<Vec<_>>(),
         "new_guarantees": new_clauses.iter().map(|(n, a)| { let mut d = show(a, "already_implied", "new"); d["clause"] = json!(n); d }).collect::<Vec<_>>(),
-    });
-    if as_json {
-        println!("{}", serde_json::to_string_pretty(&report).unwrap());
-    } else {
-        print_text(&report);
-    }
-    match verdict {
-        "same" | "strengthened" => 0,
-        _ => 1,
-    }
+    })
 }
 
 /// Ask one question. Sat answers are kept only if `confirm` (the interpreter) agrees.
@@ -192,6 +228,10 @@ fn print_text(r: &Value) {
         r["function"].as_str().unwrap(),
         r["verdict"].as_str().unwrap()
     );
+    if let Some(m) = r.get("message") {
+        println!("  {}", m.as_str().unwrap_or(""));
+        return;
+    }
     line("newly allowed inputs", &r["newly_allowed_inputs"]);
     line("newly rejected inputs", &r["newly_rejected_inputs"]);
     for d in r["old_guarantees"].as_array().unwrap() {

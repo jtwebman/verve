@@ -1,6 +1,6 @@
 //! End-to-end checks. These need cvc5 and carcara-main on PATH (see m1/RESULTS.md).
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -583,7 +583,7 @@ fn compare_json(old: &str, new: &str, func: &str, ev: &Path) -> (i32, Value) {
         .arg("compare")
         .arg(&o)
         .arg(&n)
-        .args([func, "--json"])
+        .args([func, "--json"].into_iter().filter(|a| !a.is_empty()))
         .env("VERVE_EVIDENCE", ev)
         .output()
         .unwrap();
@@ -690,4 +690,32 @@ fn spec_catches_seven_broken_withdrawals() {
     }
     let (_, c, _) = check(&dir.join("withdraw_control.vv"), &scratch("control"), &[]);
     assert_eq!(c["functions"][0]["status"], "proven", "{c:#}");
+}
+
+/// `verve compare OLD NEW` with no function name checks every function in OLD. A removed
+/// function or a changed signature counts as weakened.
+#[test]
+fn compare_whole_file() {
+    let old = "fn f(x: i64) -> i64\n    ensures result == x\n{ x }\n\
+               fn g(x: i64) -> i64\n    ensures result >= x\n{ x }\n\
+               fn h(x: i64) -> i64 { x }\n";
+    let same = "fn f(x: i64) -> i64\n    ensures result == x\n{ x }\n\
+                fn g(y: i64) -> i64\n    ensures result >= y\n    ensures result == y\n{ y }\n\
+                fn h(x: i64) -> i64 { x }\n\
+                fn extra(x: i64) -> i64 { x }\n";
+    let (code, r) = compare_json(old, same, "", &scratch("whole-ok"));
+    assert_eq!((code, &r["ok"]), (0, &json!(true)), "{r:#}");
+    assert_eq!(r["functions"].as_array().unwrap().len(), 3);
+    assert_eq!(r["functions"][1]["verdict"], "strengthened");
+
+    let broken = "fn f(x: i64) -> bool { true }\n\
+                  fn g(x: i64) -> i64\n    ensures result >= x\n{ x }\n";
+    let (code, r) = compare_json(old, broken, "", &scratch("whole-bad"));
+    assert_eq!((code, &r["ok"]), (1, &json!(false)), "{r:#}");
+    let verdict = |i: usize| r["functions"][i]["verdict"].clone();
+    assert_eq!(
+        (verdict(0), verdict(1), verdict(2)),
+        (json!("weakened"), json!("same"), json!("weakened"))
+    );
+    assert_eq!(r["functions"][2]["message"], "removed");
 }

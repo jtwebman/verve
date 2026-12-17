@@ -15,7 +15,7 @@ const USAGE: &str = "usage:
   verve run FILE FUNC ARGS...                           run a function on the interpreter
   verve holes FILE [--json]                             list unfinished `todo`s
   verve obligations FILE FUNC                           list a function's proof obligations
-  verve compare OLD NEW FUNC [--json]                   how FUNC's contract changed (proven or replayed)
+  verve compare OLD NEW [FUNC] [--json]                 how contracts changed; without FUNC, all of OLD's
   verve learn [TOPIC]                                   print the language card";
 
 const CARD: &str = include_str!("../docs/card.md");
@@ -38,7 +38,8 @@ fn main() {
         ["run", file, func, rest @ ..] => cmd_run(file, func, rest),
         ["holes", file] => cmd_holes(file, flag("--json")),
         ["obligations", file, func] => cmd_obligations(file, func),
-        ["compare", old, new, func] => compare::cmd_compare(old, new, func, flag("--json")),
+        ["compare", old, new] => compare::cmd_compare(old, new, None, flag("--json")),
+        ["compare", old, new, func] => compare::cmd_compare(old, new, Some(func), flag("--json")),
         ["learn"] => {
             print!("{CARD}");
             0
