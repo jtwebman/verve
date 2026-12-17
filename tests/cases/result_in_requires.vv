@@ -1,0 +1,4 @@
+// expect-error: `result` can only appear in `ensures`
+fn f(x: i64) -> i64
+    requires result > 0
+{ x }

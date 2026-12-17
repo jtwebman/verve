@@ -1,0 +1,59 @@
+# Verve language card (semantics verve-ir-0)
+
+Verve programs are written by AI and proven by machine. Every function has a contract. `verve check` proves the code meets it, or shows a concrete input where it fails.
+
+## Types
+
+- `bool`, `i64`, and pairs `(A, B)`. Read pair parts with `.0` and `.1`.
+- `type Cents = i64;` makes a distinct type. `Cents` and `i64` don't mix, and neither do two distinct types. Integer literals take the type they're used as.
+- No floats, no strings, no references yet.
+
+## Functions and contracts
+
+```
+fn name(a: A, b: B) -> R
+    requires <bool>      // zero or more; callers must make these true
+    ensures <bool>       // zero or more; `result` is the return value
+{
+    let x: T = <expr>;   // zero or more typed lets
+    <expr>               // the result
+}
+```
+
+- Contracts use exact math: `a + b` in `requires`/`ensures` never overflows.
+- Code uses checked `i64`: every `+`, `-`, `*` and negation must be proven to stay in range, on the path where it runs.
+- Calls are modular: a caller must prove the callee's `requires`, and only knows the callee's `ensures`.
+- No recursion, no loops yet, no calls inside contracts.
+
+## Expressions
+
+- Arithmetic `+ - *`, comparisons `== != < <= > >=` (not chained), logic `&& || !` and `==>` (implies).
+- `if c { .. } else { .. }` is an expression; both branches have the same type. `else if` works.
+- `&&`, `||` and `==>` short-circuit: the right side runs only when needed.
+- `todo` is a typed hole. The program still type-checks, `verve holes` lists it, and `verve check` won't pass until it's filled.
+
+## Example
+
+```
+type Cents = i64;
+
+fn withdraw(balance: Cents, amount: Cents) -> (bool, Cents)
+    requires amount > 0
+    requires balance >= -5000
+    ensures result.0 == (balance - amount >= -5000)
+    ensures result.0 ==> result.1 == balance - amount
+    ensures !result.0 ==> result.1 == balance
+{
+    if balance >= amount - 5000 {
+        (true, balance - amount)
+    } else {
+        (false, balance)
+    }
+}
+```
+
+## Checking
+
+- `verve check FILE --json` reports each obligation: `proven` (checked proof), `disproven` (with `inputs` and `actual`, replayed in the interpreter), `unknown`, `unsupported`, `vacuous` (no input meets `requires`), plus `hole`.
+- A function is `conditional` when it is proven but calls code that isn't.
+- To fix a `disproven` result: run the `inputs` through `verve run FILE FUNC ARGS...`, then fix the code. Change a contract only if the human approved that rule change.

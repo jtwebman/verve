@@ -1,0 +1,16 @@
+// The overdraft demo: up to $50 (5000 cents) of overdraft.
+type Cents = i64;
+
+fn withdraw(balance: Cents, amount: Cents) -> (bool, Cents)
+    requires amount > 0
+    requires balance >= -5000
+    ensures result.0 == (balance - amount >= -5000)
+    ensures result.0 ==> result.1 == balance - amount
+    ensures !result.0 ==> result.1 == balance
+{
+    if balance >= amount - 5000 {
+        (true, balance - amount)
+    } else {
+        (false, balance)
+    }
+}

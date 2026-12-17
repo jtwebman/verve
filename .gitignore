@@ -3,3 +3,4 @@ __pycache__/
 # M1 generated proofs (rebuilt by m1/run.sh; bit-vector proofs are ~38 MB)
 /m1/lia/proofs/
 /m1/bv/out/
+.verve/

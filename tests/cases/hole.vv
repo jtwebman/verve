@@ -1,0 +1,16 @@
+// expect: fee=hole total=conditional
+type Cents = i64;
+
+fn fee(amount: Cents) -> Cents
+    requires amount > 0 && amount <= 1000000
+    ensures result >= 0 && result <= 100
+{
+    todo
+}
+
+fn total(amount: Cents) -> Cents
+    requires amount > 0 && amount <= 1000000
+    ensures result >= amount && result <= amount + 100
+{
+    amount + fee(amount)
+}

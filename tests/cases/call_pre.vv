@@ -1,0 +1,9 @@
+// expect: half_price=proven caller=disproven
+fn half_price(x: i64) -> i64
+    requires x >= 0 && x <= 1000
+    ensures result >= 0
+{ x - x }
+
+fn caller(y: i64) -> i64
+    requires y >= 0
+{ half_price(y) }

@@ -1,0 +1,9 @@
+// expect-error: expected `AccountId`, found `CustomerId`
+type CustomerId = i64;
+type AccountId = i64;
+
+fn owner_of(account: AccountId) -> CustomerId { 7 }
+
+fn close(account: AccountId, by: CustomerId) -> bool {
+    owner_of(by) == by
+}

@@ -1,0 +1,4 @@
+// expect: add=disproven
+fn add(a: i64, b: i64) -> i64
+    ensures result == a + b
+{ a + b }

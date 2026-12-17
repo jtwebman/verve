@@ -1,0 +1,11 @@
+// expect: bonus=proven pay=disproven
+// `bonus` returns 10, but its contract only promises >= 0, so `pay` can't rely on more.
+fn bonus(x: i64) -> i64
+    requires x >= 0 && x <= 100
+    ensures result >= 0 && result <= 10
+{ 10 }
+
+fn pay(x: i64) -> i64
+    requires x >= 0 && x <= 100
+    ensures result == x + 10
+{ x + bonus(x) }
