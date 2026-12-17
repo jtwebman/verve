@@ -27,6 +27,7 @@ const USAGE: &str = "usage:
   verve impact FILE FUNC CLAUSE [--json]                which proofs need one of FUNC's clauses
   verve examples FILE FUNC [--json]                     edge-case examples to show the human
   verve callers FILE FUNC [--json]                      every call of FUNC and whether it meets requires
+  verve guarantees FILE FUNC [--json]                   FUNC's ensures clauses and what each rests on
   verve mutants FILE FUNC [--json]                      break FUNC's code; list changes its contract misses
   verve learn [TOPIC]                                   print the language card";
 
@@ -67,6 +68,7 @@ fn main() {
         ["why", file, obligation] => why::cmd_why(file, obligation, flag("--json")),
         ["examples", file, func] => examples::cmd_examples(file, func, flag("--json")),
         ["callers", file, func] => callers::cmd_callers(file, func, flag("--json")),
+        ["guarantees", file, func] => why::cmd_guarantees(file, func, flag("--json")),
         ["impact", file, func, clause] => why::cmd_impact(file, func, clause, flag("--json")),
         ["report", old, new] => compare::cmd_report(old, new, flag("--json")),
         ["compare", old, new] => compare::cmd_compare(old, new, None, flag("--json")),
@@ -224,13 +226,27 @@ pub(crate) fn snippet(src: &str, lo: usize, hi: usize) -> String {
     if lo == hi {
         return String::new();
     }
-    src[lo..hi]
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
+    // Comments go (Verve has no strings, so `//` always starts one): on one line, a comment
+    // would swallow the code after it.
+    let code: Vec<&str> = src[lo..hi]
+        .lines()
+        .map(|l| l.split("//").next().unwrap_or(""))
+        .collect();
+    clean(
+        &code
+            .join(" ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
+/// Text for a terminal, with control characters (a comment could hold terminal escapes)
+/// written out as escapes.
+pub(crate) fn clean(s: &str) -> String {
+    s.chars()
         .map(|c| {
-            if c.is_control() {
+            if c.is_control() && c != '\n' {
                 c.escape_default().to_string()
             } else {
                 c.to_string()
@@ -520,7 +536,7 @@ pub(crate) fn json_val(v: &Value, ty: &Ty) -> Option<Val> {
     }
 }
 
-fn rank(s: &str) -> u8 {
+pub(crate) fn rank(s: &str) -> u8 {
     match s {
         "proven" | "ok" => 0,
         "unknown" => 1,

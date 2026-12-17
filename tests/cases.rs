@@ -1753,11 +1753,8 @@ fn examples_show_the_edges() {
         !text.contains("\"on the edge of `x ==") && text.contains("\"one below the edge of `x =="),
         "{text}"
     );
-    // Control characters in the source are shown escaped.
-    assert!(
-        !text.contains('\u{1b}') && text.contains("\\\\u{1b}"),
-        "{text}"
-    );
+    // Comments, and the control characters in them, aren't shown.
+    assert!(!text.contains('\u{1b}') && !text.contains("2J"), "{text}");
 
     // The extreme the plan asks for: a huge withdrawal is rejected, balance unchanged.
     assert!(
@@ -1838,5 +1835,117 @@ fn callers_lists_each_call() {
     assert_eq!(sites[3]["requires"][0]["inputs"], json!({"x": 0}));
     assert_eq!(sites[3]["requires"][0]["replayed"], json!(true));
     assert_eq!(run("k"), (Some(0), Some(json!([]))));
+    assert_eq!(run("nope").0, Some(2));
+}
+
+/// `verve guarantees`: each ensures clause, its status and what its proof rests on.
+#[test]
+fn guarantees_list_clauses_and_what_they_rest_on() {
+    let ev = scratch("guarantees");
+    std::fs::create_dir_all(&ev).unwrap();
+    let file = ev.join("g.vv");
+    std::fs::write(
+        &file,
+        "fn h(x: i64) -> i64\n    requires x >= // \u{1b}[2J\n 0\n    ensures nonneg: result >= 0\n    ensures result <= x\n{ x }\n\
+         fn c(x: i64) -> i64\n    ensures result > 0 // positive?\n        || true\n{ 0 }\n\
+         fn d(x: i64) -> i64\n    requires x != 0\n    ensures 1 / result == 1 || true\n{ x }\n\
+         fn q(x: i64) -> i64\n    ensures 1 / result == 1 || true\n    ensures x > 5 ==> result == 0\n    ensures x > 9223372036854775807 ==> result == 0\n{ 0 }\n\
+         fn f(x: i64) -> i64\n    ensures result >= 0\n{ h(5) }\n\
+         fn g(x: i64) -> i64\n    ensures result > 0\n{ x }\n\
+         fn k(x: i64) -> i64\n{ x }\n",
+    )
+    .unwrap();
+    let run = |func: &str| {
+        let out = Command::new(BIN)
+            .arg("guarantees")
+            .arg(&file)
+            .args([func, "--json"])
+            .env("VERVE_EVIDENCE", &ev)
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            serde_json::from_slice::<Value>(&out.stdout).ok(),
+        )
+    };
+    let names = |g: &Value| -> Vec<String> {
+        g["rests_on"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let (code, h) = run("h");
+    assert_eq!(code, Some(0));
+    let h = h.unwrap();
+    assert_eq!(h["status"], json!("proven"));
+    let gs = &h["guarantees"];
+    assert_eq!(gs[0]["clause"], json!("ensures.nonneg"));
+    assert_eq!(gs[0]["status"], json!("proven"));
+    assert!(names(&gs[0]).contains(&"requires[0]".to_string()), "{gs:#}");
+    // `result <= x` holds by the code alone.
+    assert_eq!(gs[1]["clause"], json!("ensures[1]"));
+    assert_eq!(names(&gs[1]), Vec::<String>::new(), "{gs:#}");
+    // A caller's guarantee rests on the callee's.
+    let f = run("f").1.unwrap();
+    assert!(
+        names(&f["guarantees"][0]).contains(&"call(h).ensures.nonneg".to_string()),
+        "{f:#}"
+    );
+    // A broken guarantee carries its counterexample, and nothing it rests on.
+    let g = run("g").1.unwrap();
+    assert_eq!(g["guarantees"][0]["status"], json!("disproven"));
+    assert!(g["guarantees"][0]["inputs"].is_object(), "{g:#}");
+    assert!(g["guarantees"][0]["rests_on"].is_null());
+    // A clause is only as good as its own divisors and, for `A ==> B`, a reachable `A`.
+    let q = run("q").1.unwrap();
+    let statuses: Vec<&Value> = q["guarantees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| &g["status"])
+        .collect();
+    assert_eq!(
+        statuses,
+        [&json!("disproven"), &json!("proven"), &json!("vacuous")]
+    );
+    assert_eq!(
+        q["guarantees"][0]["also"][0]["obligation"],
+        json!("q.divisor[0]")
+    );
+    // ... and then its evidence is that obligation's.
+    assert_eq!(q["guarantees"][0]["status_from"], json!("q.divisor[0]"));
+    assert_eq!(q["guarantees"][0]["replayed"], json!(true));
+    assert_eq!(q["guarantees"][0]["inputs"], json!({"x": 0}));
+    assert!(q["guarantees"][0]["rests_on"].is_null());
+    assert_eq!(
+        q["guarantees"][2]["also"][0]["obligation"],
+        json!("q.ensures[2].premise")
+    );
+    // A comment isn't shown as part of the clause: it would hide the code after it.
+    let c = run("c").1.unwrap();
+    assert_eq!(c["guarantees"][0]["text"], json!("result > 0 || true"));
+    // What a clause rests on includes what its divisors need.
+    let d = run("d").1.unwrap();
+    assert_eq!(d["guarantees"][0]["status"], json!("proven"));
+    assert!(
+        names(&d["guarantees"][0]).contains(&"requires[0]".to_string()),
+        "{d:#}"
+    );
+    // Text output escapes control characters from the source.
+    let out = Command::new(BIN)
+        .arg("guarantees")
+        .arg(&file)
+        .arg("h")
+        .env("VERVE_EVIDENCE", &ev)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("requires[0]") && !text.contains('\u{1b}'),
+        "{text}"
+    );
+    assert_eq!(run("k").1.unwrap()["guarantees"], json!([]));
     assert_eq!(run("nope").0, Some(2));
 }

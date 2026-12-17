@@ -11,7 +11,7 @@
 
 use crate::syntax::{Func, Program};
 use crate::vc::{self, Kind, Why};
-use crate::{load, prove};
+use crate::{clean, load, prove};
 use serde_json::{Value, json};
 
 pub fn cmd_why(file: &str, name: &str, as_json: bool) -> i32 {
@@ -34,8 +34,7 @@ pub fn cmd_why(file: &str, name: &str, as_json: bool) -> i32 {
         );
         return 2;
     }
-    let asserts = o.smt.lines().filter(|l| l.starts_with("(assert ")).count();
-    if asserts != o.why.len() + 1 || without(&o.smt, &o.why, &[]) != o.smt {
+    if !rebuildable(&o) {
         eprintln!("internal error: can't rebuild `{name}` from its facts");
         return 2;
     }
@@ -76,12 +75,12 @@ pub fn cmd_why(file: &str, name: &str, as_json: bool) -> i32 {
         for i in v.as_array().unwrap() {
             println!(
                 "  {}: {}",
-                i["name"].as_str().unwrap(),
-                i["text"].as_str().unwrap()
+                clean(i["name"].as_str().unwrap()),
+                clean(i["text"].as_str().unwrap())
             );
         }
     };
-    let claim = &src[o.lo..o.hi];
+    let claim = &crate::snippet(&src, o.lo, o.hi);
     if needed.is_empty() && unsettled.is_empty() {
         println!(
             "{name} `{claim}` is proven by the code alone, without any of these (checked proof):"
@@ -107,6 +106,195 @@ pub fn cmd_why(file: &str, name: &str, as_json: bool) -> i32 {
     if !dropped.is_empty() {
         println!("Not needed by this proof:");
         list(&out["not_needed"]);
+    }
+    0
+}
+
+/// Every fact of `o` has its tag, and dropping none gives `o` back.
+fn rebuildable(o: &vc::Obligation) -> bool {
+    let asserts = o.smt.lines().filter(|l| l.starts_with("(assert ")).count();
+    asserts == o.why.len() + 1 && without(&o.smt, &o.why, &[]) == o.smt
+}
+
+/// `verve guarantees FILE FUNC`: each `ensures` clause of FUNC with its status from the normal
+/// check, and for a proven one the facts its proof rests on (found as `verve why` does).
+pub fn cmd_guarantees(file: &str, func: &str, as_json: bool) -> i32 {
+    let Ok((src, p)) = load(file) else {
+        return 2;
+    };
+    let Some(f) = p.func(func) else {
+        eprintln!("no function `{func}`");
+        return 2;
+    };
+    let tools = prove::Tools::from_env(true);
+    let r = crate::check_program(&src, &p, &tools);
+    let status = r
+        .func_status
+        .iter()
+        .find(|(n, _)| n == func)
+        .map_or("unchecked".to_string(), |(_, s)| s.clone());
+    let obligations = vc::generate(&p, f).obligations;
+    let show = |ws: &[Why]| -> Vec<Value> {
+        ws.iter()
+            .map(|w| {
+                let (kind, name, text) = describe(&src, &p, f, w);
+                json!({"kind": kind, "name": name, "text": text})
+            })
+            .collect()
+    };
+    let mut out = vec![];
+    for (i, e) in f.ensures.iter().enumerate() {
+        let o = obligations.iter().find(|o| o.kind == Kind::Ensures(i));
+        let checked = o.and_then(|o| {
+            r.obligations
+                .iter()
+                .find(|d| d["obligation"] == json!(o.name))
+        });
+        let mut g = json!({
+            "clause": f.ensures_name(i),
+            "text": crate::snippet(&src, e.lo, e.hi),
+            "status": checked.map_or(json!("unchecked"), |d| d["status"].clone()),
+        });
+        if let Some(d) = checked {
+            for k in ["obligation", "inputs", "actual", "replayed", "message"] {
+                if !d[k].is_null() {
+                    g[k] = d[k].clone();
+                }
+            }
+        }
+        // The clause's own divisors and, for `A ==> B`, whether `A` can hold at all.
+        let related: Vec<(&vc::Obligation, &Value)> = obligations
+            .iter()
+            .filter(|x| {
+                x.kind == Kind::Premise(i)
+                    || (x.kind == Kind::Divisor && x.lo >= e.lo && x.hi <= e.hi)
+            })
+            .filter_map(|x| {
+                r.obligations
+                    .iter()
+                    .find(|d| d["obligation"] == json!(x.name))
+                    .map(|d| (x, d))
+            })
+            .collect();
+        let also: Vec<Value> = related
+            .iter()
+            .filter(|(_, d)| d["status"] != "proven")
+            .map(|(_, d)| {
+                let mut v = json!({"obligation": d["obligation"], "status": d["status"]});
+                for k in ["inputs", "actual", "replayed", "message"] {
+                    if !d[k].is_null() {
+                        v[k] = d[k].clone();
+                    }
+                }
+                v
+            })
+            .collect();
+        // The clause is only as good as the worst of these; its status and evidence then
+        // come from that one (`status_from` names it).
+        for a in &also {
+            let (now, other) = (
+                g["status"].as_str().unwrap_or(""),
+                a["status"].as_str().unwrap_or(""),
+            );
+            if crate::rank(other) > crate::rank(now) {
+                let m = g.as_object_mut().unwrap();
+                for k in ["inputs", "actual", "replayed", "message"] {
+                    m.remove(k);
+                }
+                for k in ["status", "inputs", "actual", "replayed", "message"] {
+                    if !a[k].is_null() {
+                        m.insert(k.into(), a[k].clone());
+                    }
+                }
+                m.insert("status_from".into(), a["obligation"].clone());
+            }
+        }
+        if !also.is_empty() {
+            g["also"] = json!(also);
+        }
+        // What it rests on: the facts each proof (the clause's and its divisors') needs.
+        if let Some(o) = o
+            && g["status"] == "proven"
+        {
+            let proofs = std::iter::once(o)
+                .chain(related.iter().map(|(x, _)| *x))
+                .filter(|x| x.kind != Kind::Premise(i));
+            let (mut needed, mut maybe): (Vec<Value>, Vec<Value>) = (vec![], vec![]);
+            let mut complete = true;
+            for x in proofs {
+                if !rebuildable(x) {
+                    complete = false;
+                    continue;
+                }
+                let (n, u, _) = explain(&x.smt, &x.why, |s| prove::prove(&tools, s));
+                needed.extend(show(&n));
+                maybe.extend(show(&u));
+            }
+            let mut seen = std::collections::HashSet::new();
+            needed.retain(|v| seen.insert(v["name"].to_string()));
+            maybe.retain(|v| seen.insert(v["name"].to_string()));
+            if complete {
+                g["rests_on"] = json!(needed);
+                g["maybe"] = json!(maybe);
+            }
+        }
+        out.push(g);
+    }
+    if as_json {
+        let all = json!({"function": func, "status": status, "guarantees": out});
+        println!("{}", serde_json::to_string_pretty(&all).unwrap());
+        return 0;
+    }
+    if out.is_empty() {
+        println!("`{func}` has no `ensures` clauses: it promises nothing beyond its type.");
+        return 0;
+    }
+    println!("Guarantees of `{func}` (function: {status}):");
+    for g in &out {
+        let mut line = format!(
+            "  {} `{}`: {}",
+            g["clause"].as_str().unwrap(),
+            g["text"].as_str().unwrap(),
+            g["status"].as_str().unwrap_or("")
+        );
+        if !g["inputs"].is_null() {
+            line += &format!("  inputs {}", g["inputs"]);
+        }
+        if let Some(m) = g["message"].as_str() {
+            line += &format!("  {m}");
+        }
+        println!("{}", clean(&line));
+        for a in g["also"].as_array().into_iter().flatten() {
+            let mut line = format!(
+                "    {}: {}",
+                a["obligation"].as_str().unwrap_or(""),
+                a["status"].as_str().unwrap_or("")
+            );
+            if !a["inputs"].is_null() {
+                line += &format!("  inputs {}", a["inputs"]);
+            }
+            if let Some(m) = a["message"].as_str() {
+                line += &format!("  {m}");
+            }
+            println!("{}", clean(&line));
+        }
+        let facts = |k: &str| g[k].as_array().cloned().unwrap_or_default();
+        let (needed, maybe) = (facts("rests_on"), facts("maybe"));
+        if g["rests_on"].is_array() && needed.is_empty() && maybe.is_empty() {
+            println!("    rests on the code alone");
+        }
+        for (head, list) in [("rests on", &needed), ("and maybe", &maybe)] {
+            if !list.is_empty() {
+                println!("    {head}:");
+            }
+            for i in list {
+                println!(
+                    "      {}: {}",
+                    clean(i["name"].as_str().unwrap()),
+                    clean(i["text"].as_str().unwrap())
+                );
+            }
+        }
     }
     0
 }
