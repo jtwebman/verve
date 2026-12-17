@@ -1718,6 +1718,12 @@ fn examples_show_the_edges() {
          fn r(x: i64, y: i64) -> i64\n    ensures x == 42 ==> y > 0\n{ 9223372036854775807 - y + 1 }\n\
          fn pos(n: i64) -> i64\n    requires n > 0\n{ n }\n\
          fn c(x: i64) -> bool\n{ let z: i64 = pos(x); x == 0 }\n\
+         fn inc(n: i64) -> i64\n    requires n < 1000\n    ensures result == n + 1\n{ n + 1 }\n\
+         fn useinc(x: i64) -> bool\n    requires x < 500\n{ inc(x) >= 10 }\n\
+         fn inc2(n: i64) -> i64\n    ensures result == n + 1\n{ n + 1 }\n\
+         fn useinc2(x: i64) -> bool\n{ inc2(x) > 0 || true }\n\
+         fn only77(n: i64) -> i64\n    requires n == 77\n{ n }\n\
+         fn use77(x: i64, y: i64) -> bool\n{ let z: i64 = only77(x); y == 3 }\n\
          fn fee(amount: i64) -> i64\n    requires amount >= 0 && amount < 1000000\n    ensures result >= 5\n{ let fee: i64 = amount / 100; if fee >= 5 { fee } else { 5 } }\n\
          fn sh(x: i64) -> bool\n    requires x < 100\n{ let x: i64 = x + 1; x == 10 }\n\
          fn pr(x: i64) -> bool\n    requires x < 100\n{ let p: (i64, i64) = (x, x + 1); p.1 == 7 }\n\
@@ -1757,6 +1763,23 @@ fn examples_show_the_edges() {
     assert!((500..600).contains(&amount), "{r}");
     assert_eq!(r["result"], json!(5));
     assert_eq!(on(&fee_rows, "result >= 5")["result"], json!(5));
+    // A call's result is known through the callee's `ensures`.
+    let r = on(&ex("useinc"), "inc(x) >= 10");
+    assert_eq!(
+        (&r["inputs"]["x"], &r["result"]),
+        (&json!(9), &json!(true)),
+        "{r}"
+    );
+    // A callee whose `ensures` can't hold at x = i64::MAX (it overflows there) doesn't hide
+    // that input: the interpreter shows what really happens.
+    let inc2_rows = ex("useinc2").to_string();
+    assert!(
+        inc2_rows.contains("x = i64 maximum") && inc2_rows.contains("overflow"),
+        "{inc2_rows}"
+    );
+    // To reach `y == 3` the solver must pick the one x that `only77` accepts.
+    let r = on(&ex("use77"), "y == 3");
+    assert_eq!(r["inputs"], json!({"x": 77, "y": 3}), "{r}");
     // A `let` that hides a parameter: the comparison is over the new `x`, which is x + 1.
     assert_eq!(on(&ex("sh"), "x == 10")["inputs"]["x"], json!(9));
     assert_eq!(on(&ex("pr"), "p.1 == 7")["inputs"]["x"], json!(6));

@@ -1177,15 +1177,45 @@ impl<'a> EdgeWalk<'a> {
                 };
                 (self.all(vec![da, db]), val)
             }
-            ExprKind::Call(_, args) => {
-                let (mut path, mut cond) = (path.clone(), cond.clone());
+            ExprKind::Call(name, args) => {
+                let (mut p2, mut c2) = (path.clone(), cond.clone());
                 let mut defs = vec![];
+                let mut vals = vec![];
                 for a in args {
-                    let w = self.walk(a, &path, &cond, root);
-                    (path, cond) = self.push(Step::Ran(a), &path, &cond, &w);
+                    let w = self.walk(a, &p2, &c2, root);
+                    (p2, c2) = self.push(Step::Ran(a), &p2, &c2, &w);
                     defs.push(w.0);
+                    vals.push(w.1);
                 }
-                (self.all(defs), None)
+                let prog = self.g.prog;
+                let callee = prog.func(name).expect("checked");
+                let (Some(_), Some(vals)) = (cond, vals.into_iter().collect::<Option<Vec<T>>>())
+                else {
+                    return (self.all(defs), None);
+                };
+                // In the solver's view the call returns when its i64 arguments meet the
+                // callee's `requires` (each clause having a value and holding), and then its
+                // result is an i64 that meets `ensures`. All of that is the call's own condition
+                // for having a value, not a fact every problem shares: it only constrains what
+                // comes after the call (a callee whose contract can't be met at some input
+                // mustn't hide other edges there).
+                let mut cenv = HashMap::new();
+                for ((pn, pty), v) in callee.params.iter().zip(vals) {
+                    ranges(&v, pty, &mut defs);
+                    cenv.insert(pn.clone(), v);
+                }
+                for r in &callee.requires {
+                    let t = self.g.clause(callee, r, &cenv);
+                    defs.push(t);
+                }
+                let r = self.g.declare(&format!("edge_{name}"), &callee.ret);
+                ranges(&r, &callee.ret, &mut defs);
+                cenv.insert("result".into(), r.clone());
+                for q in &callee.ensures {
+                    let t = self.g.clause(callee, q, &cenv);
+                    defs.push(t);
+                }
+                (self.all(defs), Some(r))
             }
             ExprKind::Block(lets, body) => {
                 let (mut path, mut cond) = (path.clone(), cond.clone());
@@ -1222,8 +1252,9 @@ impl<'a> EdgeWalk<'a> {
 /// a value, and its guards the right ones) exactly on its edge or one off, or one integer
 /// parameter at an extreme. Each comes twice: first with every integer parameter within
 /// `small` of zero, then without that limit. Only comparisons of integers whose sides and
-/// guards the solver can express count (not ones using a call's result). Returns the start
-/// all problems share, and the problems. The models are proposals: the caller checks
+/// guards the solver can express count. A call's result is a fresh value that meets the
+/// callee's `ensures`, and the call has a value only when its `requires` hold. Returns the
+/// start all problems share, and the problems. The models are proposals: the caller checks
 /// every input, and every edge, in the interpreter.
 pub fn edges<'a>(p: &'a Program, f: &'a Func, small: i128) -> Edges<'a> {
     let mut g = Gen {
@@ -1560,8 +1591,8 @@ mod tests {
     /// `verve examples` translates each expression once and names each path's condition, so
     /// problem text grows with the program, not its square or cube: 200 `let`s each comparing
     /// `x / 2` were over 10 GiB. Here 2000 guarded ones, a chain of 300 `||` (200 was 4.6 GiB), 3000 parameters (each
-    /// problem copied the others' limits) and 50 chains of 300 divisions (100 were over 2 GB when
-    /// each part was translated again inside every larger one) are a few MB.
+    /// problem copied the others' limits) 50 chains of 300 divisions (100 were over 2 GB when each
+    /// part was translated again inside every larger one) and 1000 calls are a few MB.
     #[test]
     fn edge_problems_size() {
         let src = format!(
@@ -1594,10 +1625,17 @@ mod tests {
                         .map(|i| format!("    let a{i}: bool = x{} == {i};\n", " / 2".repeat(300)))
                         .collect::<String>()
                 );
-                for src in [src, chain, params, divs] {
+                let calls = format!(
+                    "fn h(n: i64) -> i64\n    requires n > 0 && n < 1000\n    ensures result == n + 1\n{{ n + 1 }}\n\
+                     fn f(x: i64) -> bool\n    requires x > 0 && x < 1000\n{{\n{}    true\n}}\n",
+                    (0..1000)
+                        .map(|i| format!("    let a{i}: bool = h(x) == {i};\n"))
+                        .collect::<String>()
+                );
+                for src in [src, chain, params, divs, calls] {
                     let mut p = parse(&src).unwrap();
                     crate::check::check(&mut p).unwrap();
-                    let e = edges(&p, &p.funcs[0], 100);
+                    let e = edges(&p, p.funcs.last().unwrap(), 100);
                     let bytes =
                         e.pre.len() + e.problems.iter().map(|p| p.want.len()).sum::<usize>();
                     assert!(bytes < 20_000_000, "{bytes}");
