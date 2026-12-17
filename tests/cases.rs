@@ -1619,11 +1619,11 @@ fn impact_lists_proofs_that_need_a_clause() {
     let (_, r) = impact(&file, "h", "requires.a");
     assert_eq!(r["needed_by"], json!(["f.call(h).requires.b"]), "{r:#}");
     assert_eq!(r["not_needed_by"], json!(["g.call(h).requires.b"]), "{r:#}");
-    // Repeated calls: the clause goes at every call.
+    // Repeated calls: the clause goes at every call (either call's guarantee alone would do).
     std::fs::write(
         &file,
         "fn h(x: i64) -> i64\n    requires x >= 0 && x < 1000\n    ensures nonneg: result >= 0\n{ x }\n\
-         fn f(x: i64) -> i64\n    requires x >= 0 && x < 1000\n    ensures result >= 0\n{ h(x) + h(x) }\n",
+         fn f(x: i64) -> (i64, i64)\n    requires x >= 0 && x < 1000\n    ensures result.0 >= 0 || result.1 >= 0\n{ (h(x), h(x)) }\n",
     )
     .unwrap();
     let (_, r) = impact(&file, "h", "ensures.nonneg");
