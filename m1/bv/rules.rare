@@ -1,0 +1,17 @@
+; Hand-written RARE rules: the cvc5 1.5.0 rewrites these proofs use.
+; Carcara checks every rare_rewrite step against these, but trusts the rules
+; themselves, so this file is part of the trust base. Keep it small and obvious.
+(declare-rare-rule eq-refl ((@T0 Type) (t @T0)) :args (t) :conclusion (= (= t t) true))
+(declare-rare-rule eq-symm ((@T0 Type) (t @T0) (s @T0)) :args (t s) :conclusion (= (= t s) (= s t)))
+(declare-rare-rule bool-double-not-elim ((t Bool)) :args (t) :conclusion (= (not (not t)) t))
+(declare-rare-rule bool-eq-true ((t Bool)) :args (t) :conclusion (= (= t true) t))
+(declare-rare-rule bool-eq-false ((t Bool)) :args (t) :conclusion (= (= t false) (not t)))
+(declare-rare-rule bool-xor-true ((x Bool)) :args (x) :conclusion (= (xor x true) (not x)))
+(declare-rare-rule bool-xor-false ((x Bool)) :args (x) :conclusion (= (xor x false) x))
+(declare-rare-rule bool-impl-true1 ((t Bool)) :args (t) :conclusion (= (=> t true) true))
+(declare-rare-rule ite-not-cond ((@T0 Type) (c Bool) (x @T0) (y @T0)) :args (c x y) :conclusion (= (ite (not c) x y) (ite c y x)))
+(declare-rare-rule ite-eq-branch ((@T0 Type) (c Bool) (x @T0)) :args (c x) :conclusion (= (ite c x x) x))
+(declare-rare-rule ite-eq ((@T0 Type) (c Bool) (x @T0) (y @T0)) :args (c x y) :conclusion (= (ite c (= (ite c x y) x) (= (ite c x y) y)) true))
+(declare-rare-rule bv-sgt-eliminate ((n Int) (x (_ BitVec n)) (y (_ BitVec n))) :args (x y) :conclusion (= (bvsgt x y) (bvslt y x)))
+(declare-rare-rule bv-sge-eliminate ((n Int) (x (_ BitVec n)) (y (_ BitVec n))) :args (x y) :conclusion (= (bvsge x y) (bvsle y x)))
+(declare-rare-rule bv-sle-eliminate ((n Int) (x (_ BitVec n)) (y (_ BitVec n))) :args (x y) :conclusion (= (bvsle x y) (not (bvslt y x))))
