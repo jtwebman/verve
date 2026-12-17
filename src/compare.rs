@@ -139,17 +139,33 @@ pub fn cmd_report(old_file: &str, new_file: &str, as_json: bool) -> i32 {
         .funcs
         .iter()
         .filter_map(|f| {
-            let calls: Vec<String> = vc::generate(&new_p, f)
+            let mut calls: Vec<String> = vc::generate(&new_p, f)
                 .callees
                 .into_iter()
                 .filter(|c| changed.contains(&c.as_str()))
                 .collect();
+            // Callees the old version used that no longer exist.
+            if let Some(old_f) = old_p.func(&f.name) {
+                calls.extend(
+                    vc::generate(&old_p, old_f)
+                        .callees
+                        .into_iter()
+                        .filter(|c| new_p.func(c).is_none()),
+                );
+            }
             let status = checked.func_status.iter().find(|(n, _)| *n == f.name)?;
             let verdicts: Vec<Value> = calls
                 .iter()
                 .map(|c| {
-                    let v = contracts.iter().find(|k| k["function"] == c.as_str());
-                    json!({"callee": c, "verdict": v.map_or(json!("added"), |k| k["verdict"].clone())})
+                    let v = if new_p.func(c).is_none() {
+                        json!("removed")
+                    } else {
+                        contracts
+                            .iter()
+                            .find(|k| k["function"] == c.as_str())
+                            .map_or(json!("added"), |k| k["verdict"].clone())
+                    };
+                    json!({"callee": c, "verdict": v})
                 })
                 .collect();
             (!calls.is_empty())

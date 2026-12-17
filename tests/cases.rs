@@ -1048,6 +1048,14 @@ fn change_report() {
         "{r:#}"
     );
 
+    // The reverse: the helper is removed and g rewritten; g is still listed.
+    let (_, r) = run_report("helper.vv", "plain.vv");
+    assert_eq!(
+        r["affected_callers"],
+        json!([{"function": "g", "calls": [{"callee": "h", "verdict": "removed"}], "status": "proven"}]),
+        "{r:#}"
+    );
+
     // Identical files: nothing changed, ok.
     let (code, r) = run_report("old.vv", "old.vv");
     assert_eq!((code, &r["ok"]), (Some(0), &json!(true)), "{r:#}");
