@@ -328,6 +328,12 @@ fn check_program(src: &str, p: &Program, tools: &prove::Tools) -> Report {
                 r.obligations.push(d);
             }
         }
+        if worst == "disproven"
+            && let Some(d) = inconsistency(p, f, &r.obligations, tools)
+        {
+            r.obligations.push(d);
+            worst = "inconsistent";
+        }
         r.func_status.push((f.name.clone(), worst.into()));
     }
     // A fully proven function that calls unfinished or unproven code is only conditional.
@@ -351,6 +357,90 @@ fn check_program(src: &str, p: &Program, tools: &prove::Tools) -> Report {
         }
     }
     r
+}
+
+/// After an `ensures` disproof with replayed inputs, check whether *any* result could meet
+/// every `ensures` there. A checked proof that none can makes the contract inconsistent.
+fn inconsistency(p: &Program, f: &Func, done: &[Value], tools: &prove::Tools) -> Option<Value> {
+    // Try every replayed ensures counterexample (one per clause), not just the first: one
+    // input may admit a valid result while another exposes the conflict.
+    done.iter()
+        .filter(|d| {
+            d["function"] == f.name.as_str()
+                && d["status"] == "disproven"
+                && d["replayed"] == true
+                && (0..f.ensures.len())
+                    .any(|i| d["obligation"] == format!("{}.{}", f.name, f.ensures_name(i)))
+        })
+        .find_map(|d| inconsistent_at(p, f, d, tools))
+}
+
+fn inconsistent_at(p: &Program, f: &Func, d: &Value, tools: &prove::Tools) -> Option<Value> {
+    let args: Vec<Val> = f
+        .params
+        .iter()
+        .map(|(n, t)| json_val(&d["inputs"][n], t))
+        .collect::<Option<_>>()?;
+    if !all_i64(&args) || interp::requires_hold(p, f, &args) != Ok(true) {
+        return None;
+    }
+    let smt = vc::consistency(p, f, &args, None);
+    let prove::Outcome::Proven {
+        cached,
+        proof_bytes,
+    } = prove::prove(tools, &smt)
+    else {
+        return None;
+    };
+    // `conflict`: each clause that, dropped alone, lets some result through. The result is
+    // checked by the interpreter: it breaks that clause and meets every other one exactly
+    // (an interpreter error never counts), so no name rests on the solver's word alone.
+    // A clause is left out of `conflict` only with a checked proof that dropping it doesn't
+    // help; anything else unsettled goes in `conflict_unknown`.
+    let (mut conflict, mut unsettled) = (vec![], vec![]);
+    for i in 0..f.ensures.len() {
+        let q = vc::consistency(p, f, &args, Some(i));
+        match prove::prove(tools, &q) {
+            prove::Outcome::Proven { .. } => {}
+            prove::Outcome::Sat(model) => {
+                let r = model_value(&f.ret, "result", &prove::restrict(&model, &q));
+                if all_i64(std::slice::from_ref(&r))
+                    && (0..f.ensures.len())
+                        .all(|j| interp::spec_holds(p, f, &args, &r, &f.ensures[j]) == Ok(j != i))
+                {
+                    conflict.push(f.ensures_name(i));
+                } else {
+                    unsettled.push(f.ensures_name(i));
+                }
+            }
+            _ => unsettled.push(f.ensures_name(i)),
+        }
+    }
+    Some(json!({
+        "conflict": conflict,
+        "conflict_unknown": unsettled,
+        "function": f.name, "obligation": format!("{}.consistency", f.name),
+        "line": d["line"], "col": d["col"], "expression": "ensures",
+        "hash": prove::hash(&smt), "status": "inconsistent",
+        "inputs": d["inputs"], "cached": cached, "proof_bytes": proof_bytes,
+        "message": "no result can meet every `ensures` on these inputs, which meet `requires`, so fix the contract (with the human), not the code. Dropping any one clause in `conflict` alone lets a result through; dropping any other single clause doesn't (checked), except those in `conflict_unknown`, which weren't settled.",
+    }))
+}
+
+/// A JSON value (as `Val::json` writes it) back into a `Val` of type `ty`.
+fn json_val(v: &Value, ty: &Ty) -> Option<Val> {
+    match ty {
+        Ty::Pair(a, b) => {
+            let xs = v.as_array()?;
+            (xs.len() == 2).then_some(())?;
+            Some(Val::Pair(
+                Box::new(json_val(&xs[0], a)?),
+                Box::new(json_val(&xs[1], b)?),
+            ))
+        }
+        Ty::Bool => v.as_bool().map(Val::Bool),
+        _ => v.as_i64().map(|n| Val::Int(n as i128)),
+    }
 }
 
 fn rank(s: &str) -> u8 {
@@ -565,6 +655,12 @@ fn cmd_check(file: &str, as_json: bool, partial: bool, solver: bool) -> i32 {
             }
             if let Some(m) = d.get("message") {
                 line += &format!("\n            {}", m.as_str().unwrap());
+            }
+            if let Some(c) = d.get("conflict") {
+                line += &format!("\n            conflict {c}");
+            }
+            if let Some(c) = d.get("conflict_unknown").filter(|c| c != &&json!([])) {
+                line += &format!("  not settled {c}");
             }
             println!("{line}");
         }

@@ -719,3 +719,89 @@ fn compare_whole_file() {
     );
     assert_eq!(r["functions"][2]["message"], "removed");
 }
+
+/// plan.md demo step 3: two approved rules can't both hold on a valid input. The verifier
+/// proves no result works there and names every clause in the conflict.
+#[test]
+fn inconsistent_contract_names_the_conflict() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cases/inconsistent.vv");
+    let (code, r, _) = check(&file, &scratch("inconsistent"), &[]);
+    assert_eq!(code, 1);
+    let d = r["obligations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["obligation"] == "withdraw.consistency")
+        .unwrap_or_else(|| panic!("{r:#}"))
+        .clone();
+    assert_eq!(d["status"], "inconsistent");
+    assert_eq!(d["inputs"], json!({"balance": 0, "amount": 1}));
+    assert_eq!(
+        d["conflict"],
+        json!([
+            "ensures.never_negative",
+            "ensures.one_from_zero",
+            "ensures.debit_on_accept"
+        ])
+    );
+    let entry = |name: &str| {
+        r["obligations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["obligation"] == name)
+            .unwrap_or_else(|| panic!("missing {name}: {r:#}"))
+            .clone()
+    };
+    // Not only the first counterexample is tried: x = 0 has a valid result, x = 1 doesn't.
+    assert_eq!(
+        entry("later_conflict.consistency")["inputs"],
+        json!({"x": 1})
+    );
+    // Dropping one of two identical clauses doesn't help, so only the lone opposite is listed.
+    assert_eq!(
+        entry("twice.consistency")["conflict"],
+        json!(["ensures[2]"])
+    );
+    assert_eq!(entry("twice.consistency")["conflict_unknown"], json!([]));
+
+    // Without the solver and with the model for dropping `ensures[2]` gone, that clause must be
+    // reported as unsettled, never silently left out of `conflict`.
+    let ev = scratch("inconsistent-nosolver");
+    let (_, first, _) = check(&file, &ev, &[]);
+    let hashes: Vec<String> = first["obligations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["hash"].as_str().unwrap().to_string())
+        .collect();
+    for e in std::fs::read_dir(&ev).unwrap() {
+        let path = e.unwrap().path();
+        let stem = path.file_stem().unwrap().to_str().unwrap().to_string();
+        if path.extension().is_some_and(|x| x == "model") && !hashes.contains(&stem) {
+            std::fs::remove_file(&path).unwrap(); // only the drop-one-clause models
+        }
+    }
+    let (_, r2, _) = check(&file, &ev, &["--no-solver"]);
+    let twice = r2["obligations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["obligation"] == "twice.consistency")
+        .unwrap_or_else(|| panic!("{r2:#}"))
+        .clone();
+    assert_eq!(twice["conflict"], json!([]), "{twice:#}");
+    assert_eq!(
+        twice["conflict_unknown"],
+        json!(["ensures[2]"]),
+        "{twice:#}"
+    );
+    // A plain code bug under a consistent contract gets no consistency entry.
+    assert!(
+        !r["obligations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["obligation"] == "ok_but_wrong.consistency")
+    );
+}

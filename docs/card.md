@@ -55,7 +55,7 @@ fn withdraw(balance: Cents, amount: Cents) -> (bool, Cents)
 
 ## Checking
 
-- `verve check FILE --json` reports each obligation: `proven` (checked proof), `disproven` (with `inputs` and `actual`; `replayed: true` means the interpreter reproduced it, `replayed: false` means it holds only through a callee's contract), `unknown`, `unsupported`, `vacuous` (no input meets `requires`, or no run makes an `ensures A ==> B` premise `A` true), plus `hole`.
+- `verve check FILE --json` reports each obligation: `proven` (checked proof), `disproven` (with `inputs` and `actual`; `replayed: true` means the interpreter reproduced it, `replayed: false` means it holds only through a callee's contract), `unknown`, `unsupported`, `vacuous` (no input meets `requires`, or no run makes an `ensures A ==> B` premise `A` true), `inconsistent` (on some valid input no result can meet every `ensures`; `conflict` lists clauses any one of which, dropped, would fix it, so ask the human which rule gives way), plus `hole`.
 - A function is `conditional` when it is proven but calls code that isn't.
 - Before changing an approved rule, run `verve compare OLD NEW [FUNC]` (no FUNC: every function in OLD; a removed one counts as weakened): it lists inputs newly allowed or rejected, old guarantees kept or weakened, and new guarantees, each with a checked proof or a replayed example. Tell the human about every weakening in plain English.
 - To fix a replayed `disproven` result: run the `inputs` through `verve run FILE FUNC ARGS...` (a pair is written `(a,b)`), then fix the code. For `replayed: false`, strengthen the callee's `ensures` (or fix a callee that breaks it). Change a contract only if the human approved that rule change.

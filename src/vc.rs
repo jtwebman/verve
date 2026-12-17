@@ -642,3 +642,66 @@ pub fn compare(old_f: &Func, new_p: &Program, new_f: &Func) -> Result<CompareVcs
             .collect(),
     })
 }
+
+/// Can any i64 result meet every `ensures` of `f` when its parameters are exactly `args`?
+/// Unsat (with a checked proof) means the contract is inconsistent: no code can satisfy it on
+/// this input.
+/// With `skip`, that `ensures` clause is left out.
+pub fn consistency(
+    p: &Program,
+    f: &Func,
+    args: &[crate::interp::Val],
+    skip: Option<usize>,
+) -> String {
+    use crate::interp::Val;
+    fn pin(t: &T, v: &Val, out: &mut Vec<String>) {
+        match (t, v) {
+            (T::P(a, b), Val::Pair(x, y)) => {
+                pin(a, x, out);
+                pin(b, y, out);
+            }
+            (T::S(s), Val::Int(n)) => out.push(format!("(= {s} {})", lit(*n))),
+            (T::S(s), Val::Bool(b)) => out.push(format!("(= {s} {b})")),
+            _ => unreachable!("argument doesn't match its type"),
+        }
+    }
+    let mut g = Gen {
+        prog: p,
+        decls: vec![],
+        goals: vec![],
+        ran: vec![],
+        holes: vec![],
+        lets: vec![],
+        calls: HashMap::new(),
+        fresh: 0,
+        nonlinear: false,
+    };
+    let mut env = HashMap::new();
+    let mut facts = vec![];
+    for ((n, ty), v) in f.params.iter().zip(args) {
+        let t = g.declare(&format!("v_{n}"), ty);
+        pin(&t, v, &mut facts);
+        env.insert(n.clone(), t);
+    }
+    let r = g.declare("result", &f.ret);
+    ranges(&r, &f.ret, &mut facts);
+    env.insert("result".into(), r);
+    let kept = f
+        .ensures
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| Some(*i) != skip)
+        .map(|(_, e)| e);
+    for e in f.requires.iter().chain(kept) {
+        let t = g.tr(f, e, &env, &[], false).s().to_string();
+        facts.push(t);
+    }
+    facts.extend(g.ran.iter().cloned()); // `let`s inside contracts
+    let logic = if g.nonlinear { "QF_NIA" } else { "QF_LIA" };
+    format!("(set-logic {logic})\n{}\n", g.decls.join("\n"))
+        + &facts
+            .iter()
+            .map(|f| format!("(assert {f})\n"))
+            .collect::<String>()
+        + "(check-sat)\n"
+}

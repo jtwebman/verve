@@ -1,4 +1,4 @@
-// expect: half=proven avg=proven split=proven by_zero=disproven min_div=disproven rem_sign=proven wrong_half=disproven rem_by_zero=disproven neg_half=proven min_rem=proven guarded=proven percent=proven
+// expect: half=proven avg=proven split=proven by_zero=disproven min_div=disproven rem_sign=proven wrong_half=inconsistent rem_by_zero=disproven neg_half=proven min_rem=proven guarded=proven percent=proven
 fn half(x: i64) -> i64
     ensures result + result == x || result + result + 1 == x || result + result - 1 == x
 { x / 2 }
