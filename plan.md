@@ -29,6 +29,8 @@ Second hypothesis: an AI can safely change a million-line program while reading 
 
 The MVP ends at the interpreter. It needs pure functions, booleans, checked integers, distinct types, branches, pairs, contracts, independently replayable proofs and a CLI with an in-memory history. Everything after M3 can wait, including storage, fractional numbers and native code.
 
+**MVP exit test.** Give a fresh model the language card, worked examples, CLI diagnostics and an unfamiliar English task. It must produce a program that passes independent proof and behavior checks, catch a deliberately weakened spec and a broken implementation, then handle a follow-up request while preserving unaffected guarantees. If any step fails, investigate before expanding the language.
+
 ## First demo (end of M3)
 
 One pure withdrawal function, run on the interpreter. `Cents` is a distinct type over `i64`. Withdrawals are positive with no fees, and the starting balance already meets the current floor. When a rule changes, the AI compares old and new rules on the inputs both allow, and lists newly allowed balances separately.
@@ -134,7 +136,7 @@ Every obligation has a stable reference. `verve check --json` gives the revision
   "revision": "r17",
   "function": "withdraw",
   "obligation": "accept_within_overdraft_limit",
-  "expression": "remaining > -5000",
+  "expression": "balance > amount - 5000",
   "inputs": {"balance": 0, "amount": 5000},
   "expected": {"accepted": true, "balance": -5000},
   "actual": {"accepted": false, "balance": 0},
@@ -264,6 +266,7 @@ The kernel design waits for M1, because its shape depends on the proof rules the
 ### M1 experiments
 
 - Hand-write the withdrawal obligations before the compiler exists. Cover both floors, signed range checks, branches and the link between `i64` and unbounded integers. Replay a full cvc5 proof for the guarded subtraction, including the `i64::MAX` case.
+- Try linear integer arithmetic first. Constrain inputs to the `i64` range and prove that each intermediate stays in range on every path that evaluates it. Compare the same obligations using 64-bit bit-vectors with explicit overflow checks. Choose the encoding based on independent proof replay, checker complexity and the measurements below.
 - Probes for unsigned overflow, loops, termination and slice bounds wait for the milestones that need them. They don't block the demo.
 - Break the withdrawal on purpose: `>` instead of `>=`, and a version that always rejects. Check that every returned counterexample really breaks the contract. Repeat with the interpreter in M2.
 - Check every Alethe certificate with Carcara. Record tool versions, rules used, unsupported steps, certificate size, solve time and replay time. The [cvc5 Alethe example](https://cvc5.github.io/docs-ci/docs-main/proofs/output_alethe.html) contains `hole` steps. Reject any step the checker can't justify. Confirm that tampered proofs, and proofs for a different obligation, fail.
