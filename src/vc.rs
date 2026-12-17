@@ -9,7 +9,7 @@ use crate::syntax::*;
 use std::collections::HashMap;
 
 /// Bumped whenever the meaning of an obligation changes; part of every evidence hash.
-pub const SEMANTICS: &str = "verve-ir-3";
+pub const SEMANTICS: &str = "verve-ir-4";
 
 #[derive(Clone, Debug)]
 enum T {
@@ -98,6 +98,12 @@ struct Gen<'a> {
     calls: HashMap<String, usize>,
     fresh: usize,
     nonlinear: bool,
+    /// While translating the function's own contract clause: what that clause may assume (the
+    /// clauses before it). Its `/` and `%` then get a nonzero-divisor goal. `None` elsewhere
+    /// (callee contracts, comparisons): there a zero divisor just leaves the result unknown.
+    wd: Option<Vec<String>>,
+    /// While translating a clause with `clause`: one `(=> path nonzero)` per divisor met.
+    guards: Option<Vec<String>>,
 }
 
 impl Gen<'_> {
@@ -184,7 +190,7 @@ impl Gen<'_> {
                     cenv.insert(pn.clone(), t);
                 }
                 for (i, r) in callee.requires.iter().enumerate() {
-                    let t = self.tr(callee, r, &cenv, pc, false).s().to_string();
+                    let t = self.clause(callee, r, &cenv);
                     self.goals.push((
                         Kind::CallPre(name.clone(), i, nth),
                         e.lo,
@@ -206,7 +212,7 @@ impl Gen<'_> {
                 let ens: Vec<String> = callee
                     .ensures
                     .iter()
-                    .map(|q| self.tr(callee, q, &cenv, pc, false).s().to_string())
+                    .map(|q| self.clause(callee, q, &cenv))
                     .collect();
                 // Assume the callee's contract only where the call runs and its `requires` hold.
                 let mut prem = pc.to_vec();
@@ -222,16 +228,18 @@ impl Gen<'_> {
                 T::S(self.op(code, e, pc, t))
             }
             ExprKind::Binary(op, a, b) => {
-                let x = self.tr(f, a, env, pc, code).s().to_string();
-                let mut pc2 = pc.to_vec();
-                match op {
-                    BinOp::And | BinOp::Implies => pc2.push(x.clone()),
-                    BinOp::Or => pc2.push(format!("(not {x})")),
-                    _ => {}
+                let mut x = self.tr(f, a, env, pc, code).s().to_string();
+                if matches!(op, BinOp::And | BinOp::Or | BinOp::Implies) {
+                    x = self.name(x, divides(b));
                 }
+                let pc2 = match op {
+                    BinOp::And | BinOp::Implies => self.path(pc, x.clone(), divides(b)),
+                    BinOp::Or => self.path(pc, format!("(not {x})"), divides(b)),
+                    _ => pc.to_vec(),
+                };
                 let y = self.tr(f, b, env, &pc2, code).s().to_string();
                 if matches!(op, BinOp::Div | BinOp::Rem) {
-                    return T::S(self.div(e, pc, *op, &x, &y));
+                    return T::S(self.div(e, pc, *op, &x, &y, code));
                 }
                 let sym = match op {
                     BinOp::Add => "+",
@@ -273,10 +281,9 @@ impl Gen<'_> {
             },
             ExprKind::If(c, t, e2) => {
                 let c = self.tr(f, c, env, pc, code).s().to_string();
-                let mut pt = pc.to_vec();
-                pt.push(c.clone());
-                let mut pf = pc.to_vec();
-                pf.push(format!("(not {c})"));
+                let c = self.name(c, divides(t) || divides(e2));
+                let pt = self.path(pc, c.clone(), divides(t));
+                let pf = self.path(pc, format!("(not {c})"), divides(e2));
                 let a = self.tr(f, t, env, &pt, code);
                 let b = self.tr(f, e2, env, &pf, code);
                 Self::ite(&c, &a, &b)
@@ -297,6 +304,56 @@ impl Gen<'_> {
         }
     }
 
+    /// A contract clause of `f` (a callee, either side of a comparison, or a consistency
+    /// query; not the function being checked) as a term meaning "has a value and is true":
+    /// every divisor it evaluates on its own, on its guarding path, is nonzero. That's what the
+    /// interpreter checks when it evaluates the clause alone. For a whole contract it's the
+    /// same as the function's own check (each clause's divisors given the clauses before it),
+    /// which callers may therefore rely on. A clause that divides is named by a fresh Bool
+    /// constant defined in `ran`, so later uses refer to it without copying it.
+    /// Each divisor's guard is just its own path within the clause: as a conjunction that
+    /// means the same as guarding each by the ones before it. Every use of the term is already
+    /// under the caller's path condition, so that isn't repeated in each guard. With the
+    /// short-circuit naming in `tr`, the clause stays linear in its size.
+    fn clause(&mut self, f: &Func, e: &Expr, env: &HashMap<String, T>) -> String {
+        let (wd, guards) = (self.wd.take(), self.guards.replace(vec![]));
+        let t = self.tr(f, e, env, &[], false).s().to_string();
+        let mut parts = std::mem::replace(&mut self.guards, guards).unwrap();
+        self.wd = wd;
+        if parts.is_empty() {
+            return t;
+        }
+        parts.push(t);
+        let c = self.declare("clause", &Ty::Bool).s().to_string();
+        self.ran.push(format!("(= {c} {})", and(&parts)));
+        c
+    }
+
+    /// `pc` extended by `cond`. Inside `clause` or the function's own contract, when the
+    /// extended path guards a division (`guards_division`), the whole path becomes one fresh
+    /// Bool constant, so each divisor's guard names it instead of copying it (`a1 && a2 && ...`
+    /// or nested `if`s would otherwise be quadratic). Anything else is left as it was, so
+    /// contracts without division translate exactly as before.
+    /// The condition itself is named first (`name`), so neither copy is long.
+    fn path(&mut self, pc: &[String], cond: String, guards_division: bool) -> Vec<String> {
+        let mut out = pc.to_vec();
+        out.push(cond);
+        if out.len() == 1 {
+            return out;
+        }
+        vec![self.name(and(&out), guards_division)]
+    }
+
+    /// A condition `t` that guards a division, as a fresh Bool constant (see `path`).
+    fn name(&mut self, t: String, guards_division: bool) -> String {
+        if (self.guards.is_none() && self.wd.is_none()) || !guards_division {
+            return t;
+        }
+        let c = self.declare("path", &Ty::Bool).s().to_string();
+        self.ran.push(format!("(= {c} {t})"));
+        c
+    }
+
     /// An arithmetic result. In code it gets its own constant (so facts and later terms stay
     /// small, not cubic in chained arithmetic) and a range goal under `pc`.
     fn op(&mut self, code: bool, e: &Expr, pc: &[String], t: String) -> String {
@@ -314,25 +371,50 @@ impl Gen<'_> {
         v
     }
 
-    /// `x / y` or `x % y` in code (the checker keeps them out of contracts). SMT `div`/`mod`
-    /// can't be proof-checked (see rules/README.md), so the quotient `q` and remainder `r` are
-    /// fresh constants defined by linear facts: x = y*q + r, |r| < |y|, and r is 0 or has x's
-    /// sign. That is truncating division, exactly Rust's i64 `/` and `%`.
-    fn div(&mut self, e: &Expr, pc: &[String], op: BinOp, x: &str, y: &str) -> String {
+    /// `x / y` or `x % y`. SMT `div`/`mod` can't be proof-checked (see rules/README.md), so
+    /// the quotient `q` and remainder `r` are fresh constants defined by linear facts:
+    /// x = y*q + r, |r| < |y|, and r is 0 or has x's sign. That is truncating division,
+    /// exactly Rust's i64 `/` and `%`. In code (`code`) the divisor needs a proof and the
+    /// quotient a range proof. In a contract the math is exact (no range goal), and the divisor
+    /// needs a proof only in the function's own contract (`self.wd`); with a zero divisor, `q`
+    /// and `r` are left unconstrained, which can only make a claim harder to prove.
+    fn div(&mut self, e: &Expr, pc: &[String], op: BinOp, x: &str, y: &str, code: bool) -> String {
         let nonzero = format!("(not (= {y} 0))");
-        self.goals.push((
-            Kind::Divisor,
-            e.lo,
-            e.hi,
-            pc.to_vec(),
-            nonzero.clone(),
-            self.ran.len(),
-        ));
-        // Running stops at a zero divisor, so later goals may assume it wasn't.
+        let goal_pc = if code {
+            Some(pc.to_vec())
+        } else {
+            self.wd
+                .as_ref()
+                .map(|before| before.iter().chain(pc).cloned().collect())
+        };
+        if let Some(goal_pc) = goal_pc {
+            self.goals.push((
+                Kind::Divisor,
+                e.lo,
+                e.hi,
+                goal_pc,
+                nonzero.clone(),
+                self.ran.len(),
+            ));
+        }
+        if !code {
+            let guard = format!("(=> {} {nonzero})", and(pc));
+            if let Some(before) = self.wd.as_mut() {
+                // A clause is evaluated in order and stops at a zero divisor, so its later
+                // divisor goals may assume this one wasn't zero (where it was evaluated).
+                before.push(guard.clone());
+            }
+            if let Some(guards) = self.guards.as_mut() {
+                guards.push(guard);
+            }
+        }
         let mut here = pc.to_vec();
         here.push(nonzero);
-        self.ran
-            .push(format!("(=> {} {})", and(pc), here.last().unwrap()));
+        if code {
+            // Running stops at a zero divisor, so later goals may assume it wasn't.
+            self.ran
+                .push(format!("(=> {} {})", and(pc), here.last().unwrap()));
+        }
         let q = self.declare("div_q", &Ty::I64).s().to_string();
         let r = self.declare("div_r", &Ty::I64).s().to_string();
         // q and r by their properties: x = y*q + r, |r| < |y|, r is 0 or has x's sign.
@@ -361,7 +443,9 @@ impl Gen<'_> {
         }
         if op == BinOp::Div {
             // Only i64::MIN / -1 leaves i64; a remainder always fits.
-            self.range(e, pc, &q);
+            if code {
+                self.range(e, pc, &q);
+            }
             q
         } else {
             r
@@ -379,6 +463,15 @@ impl Gen<'_> {
             format!("(=> {} {r})", and(pc))
         });
     }
+}
+
+/// Does `e` contain a `/` or `%`?
+fn divides(e: &Expr) -> bool {
+    let mut found = false;
+    walk(e, &mut |e| {
+        found |= matches!(e.kind, ExprKind::Binary(BinOp::Div | BinOp::Rem, ..));
+    });
+    found
 }
 
 fn const_val(s: &str) -> Option<i128> {
@@ -421,6 +514,8 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
         calls: HashMap::new(),
         fresh: 0,
         nonlinear: false,
+        wd: None,
+        guards: None,
     };
     let mut env = HashMap::new();
     let mut header = Vec::new();
@@ -431,25 +526,46 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
         header.extend(rs.iter().map(|r| format!("(assert {r})")));
         env.insert(n.clone(), v);
     }
-    let reqs: Vec<String> = f
-        .requires
-        .iter()
-        .map(|r| g.tr(f, r, &env, &[], false).s().to_string())
-        .collect();
+    let param_ranges = header.len();
+    // Each clause's divisors are checked assuming only the clauses before it: that they had
+    // values (their divisors, collected in `g.wd` as they're met) and were true.
+    let mut reqs: Vec<String> = vec![];
+    let mut before = vec![];
+    g.guards = Some(vec![]);
+    for r in &f.requires {
+        g.wd = Some(before);
+        let t = g.tr(f, r, &env, &[], false).s().to_string();
+        before = g.wd.take().unwrap();
+        before.push(t.clone());
+        reqs.push(t);
+    }
+    // Contracts can't call functions, so every goal so far is a divisor in `requires`. Those
+    // can't assume `requires` itself (the header below), so they are built apart.
+    let req_goals = std::mem::take(&mut g.goals);
+    // An input whose `requires` divides by zero is not accepted, so the vacuity query and
+    // everything after it may assume those divisors (where evaluated) are nonzero. If one can
+    // be zero, its own goal fails and so does the function. One `(=> path nonzero)` each: with
+    // every clause asserted, that means the same as guarding each by the ones before it.
+    g.ran.extend(g.guards.take().unwrap());
     header.extend(reqs.iter().map(|r| format!("(assert {r})")));
-    let req_facts = g.ran.len(); // `let`s inside `requires`; the vacuity query needs them
+    let req_facts = g.ran.len(); // `let`s and divisions inside `requires`; the vacuity query needs them
 
     let body = g.tr(f, &f.body, &env, &[], true);
     env.insert("result".into(), body);
     let mut premises = vec![];
+    let mut before = vec![];
     for (i, q) in f.ensures.iter().enumerate() {
+        g.wd = Some(before);
         let t = g.tr(f, q, &env, &[], false).s().to_string();
+        before = g.wd.take().unwrap();
+        before.push(t.clone());
         // `ensures` is about normal returns, so every op the body ran stayed in range.
         g.goals
             .push((Kind::Ensures(i), q.lo, q.hi, vec![], t, usize::MAX));
         // `A ==> B` checks nothing if no run makes `A` true.
         if let ExprKind::Binary(BinOp::Implies, a, _) = &q.kind {
-            let t = g.tr(f, a, &env, &[], false).s().to_string();
+            // Reachable means `A` has a value and is true on some run.
+            let t = g.clause(f, a, &env);
             premises.push((i, a.lo, a.hi, t));
         }
     }
@@ -459,6 +575,11 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
         "(set-logic {logic})\n{}\n{}\n",
         g.decls.join("\n"),
         header.join("\n")
+    );
+    let pre_no_req = format!(
+        "(set-logic {logic})\n{}\n{}\n",
+        g.decls.join("\n"),
+        header[..param_ranges].join("\n")
     );
     let mut obligations = vec![Obligation {
         func: f.name.clone(),
@@ -476,7 +597,8 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
     }];
     let mut ranges = 0;
     let mut divisors = 0;
-    for (kind, lo, hi, pc, goal, ran) in g.goals {
+    let n_req = req_goals.len();
+    for (k, (kind, lo, hi, pc, goal, ran)) in req_goals.into_iter().chain(g.goals).enumerate() {
         let name = match &kind {
             Kind::Ensures(i) => format!("{}.{}", f.name, f.ensures_name(*i)),
             Kind::Range => {
@@ -509,6 +631,7 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
             .iter()
             .map(|r| format!("(assert {r})\n"))
             .collect();
+        let pre = if k < n_req { &pre_no_req } else { &pre };
         let smt = format!("{pre}{earlier}(assert (not {claim}))\n(check-sat)\n");
         obligations.push(Obligation {
             func: f.name.clone(),
@@ -583,6 +706,8 @@ pub fn compare(old_f: &Func, new_p: &Program, new_f: &Func) -> Result<CompareVcs
         calls: HashMap::new(),
         fresh: 0,
         nonlinear: false,
+        wd: None,
+        guards: None,
     };
     let (mut old_env, mut new_env) = (HashMap::new(), HashMap::new());
     let mut facts = vec![];
@@ -596,10 +721,11 @@ pub fn compare(old_f: &Func, new_p: &Program, new_f: &Func) -> Result<CompareVcs
     ranges(&r, &new_f.ret, &mut facts);
     old_env.insert("result".into(), r.clone());
     new_env.insert("result".into(), r);
+    // Each clause reads as "has a value and is true" (see `Gen::clause`). So a dropped
+    // `1 / result == 1 || true` counts as a weaker guarantee (it promised `result != 0`), and
+    // an input whose `requires` divides by zero isn't accepted.
     let mut terms = |f: &Func, env: &HashMap<String, T>, es: &[Expr]| -> Vec<String> {
-        es.iter()
-            .map(|e| g.tr(f, e, env, &[], false).s().to_string())
-            .collect()
+        es.iter().map(|e| g.clause(f, e, env)).collect()
     };
     let old_req = terms(old_f, &old_env, &old_f.requires);
     let new_req = terms(new_f, &new_env, &new_f.requires);
@@ -675,6 +801,8 @@ pub fn consistency(
         calls: HashMap::new(),
         fresh: 0,
         nonlinear: false,
+        wd: None,
+        guards: None,
     };
     let mut env = HashMap::new();
     let mut facts = vec![];
@@ -693,7 +821,7 @@ pub fn consistency(
         .filter(|(i, _)| Some(*i) != skip)
         .map(|(_, e)| e);
     for e in f.requires.iter().chain(kept) {
-        let t = g.tr(f, e, &env, &[], false).s().to_string();
+        let t = g.clause(f, e, &env);
         facts.push(t);
     }
     facts.extend(g.ran.iter().cloned()); // `let`s inside contracts
@@ -704,4 +832,54 @@ pub fn consistency(
             .map(|f| format!("(assert {f})\n"))
             .collect::<String>()
         + "(check-sat)\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Total obligation text for every function in `src`.
+    fn smt_bytes(src: &str) -> usize {
+        let mut p = parse(src).unwrap();
+        crate::check::check(&mut p).unwrap();
+        p.funcs
+            .iter()
+            .flat_map(|f| generate(&p, f).obligations)
+            .map(|o| o.smt.len())
+            .sum()
+    }
+
+    /// Contract division adds a constant factor, not a power: guards are stored once and
+    /// guarding conditions and paths are named, not copied. The first two were 6 and 18 GB,
+    /// the third 387 MB; now about 43, 366 and 170 MB, the rest being each obligation copying
+    /// all earlier facts (see BACKLOG.md, "Obligation size").
+    #[test]
+    fn contract_division_size() {
+        let own = format!(
+            "fn f(x: i64) -> i64\n    requires x >= 0 && x < 10\n    requires {}\n{{ x{} }}\n",
+            vec!["x / 2 >= 0"; 200].join(" && "),
+            " + 0".repeat(200)
+        );
+        assert!(smt_bytes(&own) < 60_000_000, "{}", smt_bytes(&own));
+        let calls = format!(
+            "fn h(x: i64) -> i64\n    requires {}\n{{ x }}\nfn f(x: i64) -> i64\n{{\n{}    x\n}}\n",
+            vec!["1 / 1 == 1"; 100].join(" && "),
+            (0..100)
+                .map(|i| format!("    let a{i}: i64 = h(x);\n"))
+                .collect::<String>()
+        );
+        assert!(smt_bytes(&calls) < 500_000_000, "{}", smt_bytes(&calls));
+        // Divisions in only one branch of nested ifs: conditions and paths are named too.
+        let mut e = String::from("0");
+        for i in 0..40 {
+            e = format!("if x > {i} {{ 1 / 1 + {e} }} else {{ 0 }}");
+        }
+        let ifs = format!(
+            "fn h(x: i64) -> i64\n    requires {e} >= 0\n{{ x }}\nfn f(x: i64) -> i64\n{{\n{}    x\n}}\n",
+            (0..100)
+                .map(|i| format!("    let a{i}: i64 = h(x);\n"))
+                .collect::<String>()
+        );
+        assert!(smt_bytes(&ifs) < 250_000_000, "{}", smt_bytes(&ifs));
+    }
 }

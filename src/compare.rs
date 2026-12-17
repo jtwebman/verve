@@ -2,7 +2,7 @@
 //! Every "no change" claim is a Carcara-checked proof; every example is replayed in the
 //! interpreter against both contracts, so neither depends on the solver's word.
 
-use crate::interp::{self, Val};
+use crate::interp::{self, Fail, Val};
 use crate::syntax::{Func, Program};
 use crate::{load, model_args, model_value, prove, vc};
 use serde_json::{Value, json};
@@ -302,25 +302,37 @@ fn compare_one(
     vcs: &vc::CompareVcs,
 ) -> Value {
     let func = &new_f.name;
-    let both = |args: &[Val]| {
-        interp::requires_hold(old_p, old_f, args) == Ok(true)
-            && interp::requires_hold(new_p, new_f, args) == Ok(true)
+    // As the queries read contracts: a clause with no value (it divides by zero) is false, so
+    // an input whose `requires` does that isn't accepted.
+    let accepts = |p: &Program, f: &Func, args: &[Val]| match interp::requires_hold(p, f, args) {
+        Ok(b) => Some(b),
+        Err(Fail::DivZero(..)) => Some(false),
+        Err(_) => None,
     };
-    let holds = |p: &Program, f: &Func, args: &[Val], r: &Val, i: usize| {
-        interp::spec_holds(p, f, args, r, &f.ensures[i])
+    let both = |args: &[Val]| {
+        accepts(old_p, old_f, args) == Some(true) && accepts(new_p, new_f, args) == Some(true)
+    };
+    let holds = |p: &Program, f: &Func, args: &[Val], r: &Val, i: usize| match interp::spec_holds(
+        p,
+        f,
+        args,
+        r,
+        &f.ensures[i],
+    ) {
+        Ok(b) => Some(b),
+        Err(Fail::DivZero(..)) => Some(false),
+        Err(_) => None,
     };
     let all = |p: &Program, f: &Func, args: &[Val], r: &Val| {
-        (0..f.ensures.len()).all(|i| holds(p, f, args, r, i) == Ok(true))
+        (0..f.ensures.len()).all(|i| holds(p, f, args, r, i) == Some(true))
     };
 
     // Inputs only the new version allows, then only the old one.
     let newly_allowed = answer(tools, &vcs.newly_allowed, new_f, false, |a, _| {
-        interp::requires_hold(new_p, new_f, a) == Ok(true)
-            && interp::requires_hold(old_p, old_f, a) == Ok(false)
+        accepts(new_p, new_f, a) == Some(true) && accepts(old_p, old_f, a) == Some(false)
     });
     let newly_rejected = answer(tools, &vcs.newly_rejected, new_f, false, |a, _| {
-        interp::requires_hold(old_p, old_f, a) == Ok(true)
-            && interp::requires_hold(new_p, new_f, a) == Ok(false)
+        accepts(old_p, old_f, a) == Some(true) && accepts(new_p, new_f, a) == Some(false)
     });
     // Old guarantees: kept if the new `ensures` imply them on inputs both allow.
     let old_clauses: Vec<(String, Answer)> = vcs
@@ -330,7 +342,7 @@ fn compare_one(
         .map(|(i, (name, smt))| {
             let a = answer(tools, smt, new_f, true, |a, r| {
                 let r = r.unwrap();
-                both(a) && all(new_p, new_f, a, r) && holds(old_p, old_f, a, r, i) == Ok(false)
+                both(a) && all(new_p, new_f, a, r) && holds(old_p, old_f, a, r, i) == Some(false)
             });
             (name.clone(), a)
         })
@@ -343,7 +355,7 @@ fn compare_one(
         .map(|(i, (name, smt))| {
             let a = answer(tools, smt, new_f, true, |a, r| {
                 let r = r.unwrap();
-                both(a) && all(old_p, old_f, a, r) && holds(new_p, new_f, a, r, i) == Ok(false)
+                both(a) && all(old_p, old_f, a, r) && holds(new_p, new_f, a, r, i) == Some(false)
             });
             (name.clone(), a)
         })

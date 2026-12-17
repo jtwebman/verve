@@ -180,12 +180,6 @@ impl Checker<'_> {
                             t
                         };
                         match op {
-                            BinOp::Div | BinOp::Rem if self.mode != Mode::Body => {
-                                return Err(err(
-                                    at,
-                                    "`/` and `%` aren't allowed in contracts yet".into(),
-                                ));
-                            }
                             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
                                 if t.is_int() =>
                             {

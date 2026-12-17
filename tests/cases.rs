@@ -1313,3 +1313,171 @@ fn context_within_budget() {
         .unwrap();
     assert_eq!(bad.status.code(), Some(2));
 }
+
+/// A contract clause includes "it has a value": dropping `1 / result == 1 || true` drops the
+/// promise `result != 0`, and a `requires` that divides by `y` already demands `y != 0`.
+/// A replayed contract divisor never blames a callee for a division that never ran.
+#[test]
+fn contract_division_meaning() {
+    let ev = scratch("contract-div");
+    let (code, r) = compare_json(
+        "fn f() -> i64\n    ensures 1 / result == 1 || true\n{ 1 }\n",
+        "fn f() -> i64\n{ 0 }\n",
+        "f",
+        &ev,
+    );
+    assert_eq!((code, &r["verdict"]), (1, &json!("weakened")), "{r:#}");
+    assert_eq!(r["old_guarantees"][0]["result"], 0, "{r:#}");
+    let (code, r) = compare_json(
+        "fn f(x: i64, y: i64) -> i64\n    requires y != 0\n    requires x / y > 0\n{ 0 }\n",
+        "fn f(x: i64, y: i64) -> i64\n    requires x / y > 0\n{ 0 }\n",
+        "f",
+        &ev,
+    );
+    assert_eq!((code, &r["verdict"]), (0, &json!("same")), "{r:#}");
+
+    let file = scratch("contract-div-file").join("w.vv");
+    std::fs::write(
+        &file,
+        "fn h(x: i64) -> i64\n    ensures result == x\n{ x }\n\
+         fn f() -> i64\n    ensures 1 / (1 / 0) == 0\n{ h(0) }\n",
+    )
+    .unwrap();
+    let (_, report, _) = check(&file, &ev, &[]);
+    let ob = |report: &Value, name: &str| {
+        report["obligations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["obligation"] == name)
+            .unwrap_or_else(|| panic!("{name}: {report:#}"))
+            .clone()
+    };
+    assert_eq!(ob(&report, "f.divisor[0]")["status"], "disproven");
+    assert_eq!(ob(&report, "f.divisor[0]")["replayed"], true);
+    assert_ne!(
+        ob(&report, "f.divisor[1]")["status"],
+        "disproven",
+        "{report:#}"
+    );
+
+    // A caller may rely on a callee's clause having a value: `h` can't return 0.
+    std::fs::write(
+        &file,
+        "fn h() -> i64\n    ensures 1 / result == 1 || true\n{ 1 }\n\
+         fn f() -> i64\n    ensures result == 0 ==> result >= 0\n{ h() }\n",
+    )
+    .unwrap();
+    let (_, report, _) = check(&file, &ev, &[]);
+    assert_eq!(
+        statuses(&report),
+        [
+            ("h".into(), "proven".into()),
+            ("f".into(), "vacuous".into())
+        ]
+    );
+
+    // A later divisor in a clause may assume the earlier ones (in evaluation order) held.
+    std::fs::write(
+        &file,
+        "fn h() -> i64\n{ 1 }\nfn f() -> i64\n    ensures 1 / (result / result) == 1\n{ h() }\n",
+    )
+    .unwrap();
+    let (_, report, _) = check(&file, &ev, &[]);
+    assert_eq!(
+        ob(&report, "f.divisor[1]")["status"],
+        "proven",
+        "{report:#}"
+    );
+    // Consistency reads clauses the same way: no result is 0 and has `1 / result`.
+    std::fs::write(
+        &file,
+        "fn f(x: i64) -> i64\n    requires x >= 0\n    ensures result == 0\n    ensures 1 / result == 1 || true\n{ 5 }\n",
+    )
+    .unwrap();
+    let (_, report, _) = check(&file, &ev, &[]);
+    assert_eq!(
+        ob(&report, "f.consistency")["conflict"],
+        json!(["ensures[0]", "ensures[1]"])
+    );
+    // Also when the only replayed failure is the divisor (the body returns 0).
+    std::fs::write(
+        &file,
+        "fn f(x: i64) -> i64\n    requires x >= 0\n    ensures result == 0\n    ensures 1 / result == 1 || true\n{ 0 }\n",
+    )
+    .unwrap();
+    let (_, report, _) = check(&file, &ev, &[]);
+    assert_eq!(
+        statuses(&report),
+        [("f".into(), "inconsistent".into())],
+        "{report:#}"
+    );
+    // A premise with no value on every run is not reachable.
+    std::fs::write(
+        &file,
+        "fn f() -> i64\n    ensures 1 / result == 1 ==> true\n{ 0 }\n",
+    )
+    .unwrap();
+    let (_, report, _) = check(&file, &ev, &[]);
+    assert_eq!(
+        ob(&report, "f.ensures[0].premise")["status"],
+        "vacuous",
+        "{report:#}"
+    );
+    // Per clause, `1 / result == 1 || true` promises `result != 0` by itself.
+    let (code, r) = compare_json(
+        "fn f() -> i64\n    ensures result > 0\n    ensures 1 / result == 1 || true\n{ 1 }\n",
+        "fn f() -> i64\n{ 1 }\n",
+        "f",
+        &ev,
+    );
+    assert_eq!(code, 1);
+    assert_eq!(r["old_guarantees"][1]["status"], "weakened", "{r:#}");
+
+    // A later clause's divisor may assume the earlier clauses had values.
+    std::fs::write(
+        &file,
+        "fn h() -> i64\n{ 0 }\nfn f() -> i64\n    ensures 1 / result == 1 || true\n    ensures 1 / result == 1 || true\n{ h() }\n",
+    )
+    .unwrap();
+    let (_, report, _) = check(&file, &ev, &[]);
+    assert_eq!(ob(&report, "f.divisor[0]")["status"], "disproven");
+    assert_eq!(
+        ob(&report, "f.divisor[1]")["status"],
+        "proven",
+        "{report:#}"
+    );
+    // A call whose callee `requires` divides by zero breaks that clause, and replays.
+    std::fs::write(
+        &file,
+        "fn h(y: i64) -> i64\n    requires 1 / y == 1 || true\n{ 0 }\nfn f() -> i64\n{ h(0) }\n",
+    )
+    .unwrap();
+    let (_, report, _) = check(&file, &ev, &[]);
+    let call = ob(&report, "f.call(h).requires[0]");
+    assert_eq!(
+        (&call["status"], &call["replayed"]),
+        (&json!("disproven"), &json!(true))
+    );
+    // Exact contract math: MIN % -1 is 0 even at the interpreter's i128 limit.
+    std::fs::write(
+        &file,
+        "fn f(x: i64) -> i64\n    requires (x * x * -2) % -1 == 0\n{ 7 }\n",
+    )
+    .unwrap();
+    let out = Command::new(BIN)
+        .arg("run")
+        .arg(&file)
+        .args(["f", "-9223372036854775808"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "7", "{out:?}");
+
+    // Each dividing clause is named, not copied into the next: many clauses stay small.
+    let many = format!(
+        "fn f() -> i64\n{}{{ 1 }}\n",
+        "    ensures result / 2 == 0\n".repeat(28)
+    );
+    let (code, r) = compare_json(&many, "fn f() -> i64\n{ 1 }\n", "f", &ev);
+    assert_eq!((code, &r["verdict"]), (1, &json!("weakened")), "{r:#}");
+}

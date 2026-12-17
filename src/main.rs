@@ -396,15 +396,20 @@ pub(crate) fn check_func(
 /// After an `ensures` disproof with replayed inputs, check whether *any* result could meet
 /// every `ensures` there. A checked proof that none can makes the contract inconsistent.
 fn inconsistency(p: &Program, f: &Func, done: &[Value], tools: &prove::Tools) -> Option<Value> {
-    // Try every replayed ensures counterexample (one per clause), not just the first: one
-    // input may admit a valid result while another exposes the conflict.
+    // Try every replayed ensures or divisor counterexample, not just the first: one input may
+    // admit a valid result while another exposes the conflict. (A divisor one may come from
+    // `ensures` having no value there. Any input meeting `requires` is a fair candidate: the
+    // claim rests on its own checked proof.)
     done.iter()
         .filter(|d| {
             d["function"] == f.name.as_str()
                 && d["status"] == "disproven"
                 && d["replayed"] == true
-                && (0..f.ensures.len())
+                && ((0..f.ensures.len())
                     .any(|i| d["obligation"] == format!("{}.{}", f.name, f.ensures_name(i)))
+                    || d["obligation"]
+                        .as_str()
+                        .is_some_and(|o| o.starts_with(&format!("{}.divisor[", f.name))))
         })
         .find_map(|d| inconsistent_at(p, f, d, tools))
 }
@@ -427,8 +432,9 @@ fn inconsistent_at(p: &Program, f: &Func, d: &Value, tools: &prove::Tools) -> Op
         return None;
     };
     // `conflict`: each clause that, dropped alone, lets some result through. The result is
-    // checked by the interpreter: it breaks that clause and meets every other one exactly
-    // (an interpreter error never counts), so no name rests on the solver's word alone.
+    // checked by the interpreter: it breaks that clause (false, or no value because it divides
+    // by zero) and meets every other one exactly (an error never counts as meeting one), so no
+    // name rests on the solver's word alone.
     // A clause is left out of `conflict` only with a checked proof that dropping it doesn't
     // help; anything else unsettled goes in `conflict_unknown`.
     let (mut conflict, mut unsettled) = (vec![], vec![]);
@@ -438,9 +444,21 @@ fn inconsistent_at(p: &Program, f: &Func, d: &Value, tools: &prove::Tools) -> Op
             prove::Outcome::Proven { .. } => {}
             prove::Outcome::Sat(model) => {
                 let r = model_value(&f.ret, "result", &prove::restrict(&model, &q));
+                // The dropped clause breaks: false, or no value (it divides by zero).
+                let breaks = |j: usize| {
+                    matches!(
+                        interp::spec_holds(p, f, &args, &r, &f.ensures[j]),
+                        Ok(false) | Err(Fail::DivZero(..))
+                    )
+                };
                 if all_i64(std::slice::from_ref(&r))
-                    && (0..f.ensures.len())
-                        .all(|j| interp::spec_holds(p, f, &args, &r, &f.ensures[j]) == Ok(j != i))
+                    && (0..f.ensures.len()).all(|j| {
+                        if j == i {
+                            breaks(j)
+                        } else {
+                            interp::spec_holds(p, f, &args, &r, &f.ensures[j]) == Ok(true)
+                        }
+                    })
                 {
                     conflict.push(f.ensures_name(i));
                 } else {
@@ -604,6 +622,11 @@ fn obligation(
                     }
                     (Err(Fail::Overflow(lo, hi)), Kind::Range) => (*lo, *hi) == (o.lo, o.hi),
                     (Err(Fail::DivZero(lo, hi)), Kind::Divisor) => (*lo, *hi) == (o.lo, o.hi),
+                    // A divisor in `ensures`: the clauses before it hold, and it divides by zero.
+                    (Ok(Some(res)), Kind::Divisor) => (0..f.ensures.len())
+                        .map(|i| interp::ensures_holds(p, f, &args, res, i))
+                        .find(|r| *r != Ok(true))
+                        .is_some_and(|r| r == Err(Fail::DivZero(o.lo, o.hi))),
                     (Err(Fail::Pre { at, callee, index }), Kind::CallPre(c, i, _)) => {
                         *at == o.lo && callee == c && index == i
                     }
@@ -621,6 +644,11 @@ fn obligation(
                     (Ok(Some(res)), Kind::Ensures(i)) => {
                         interp::ensures_holds(p, f, &args, res, *i) == Ok(true)
                     }
+                    // A divisor in a contract: only if the real contract has a value throughout,
+                    // so this divisor wasn't zero on the real run.
+                    (Ok(Some(res)), Kind::Divisor) if !(f.body.lo..f.body.hi).contains(&o.lo) => (0
+                        ..f.ensures.len())
+                        .all(|i| interp::ensures_holds(p, f, &args, res, i).is_ok()),
                     (Ok(Some(_)), _) => true,
                     _ => false,
                 }
@@ -635,6 +663,20 @@ fn obligation(
                     json!(
                         "counterexample holds only through callee contracts: the real code passes on this input, so a callee's `ensures` is too weak for this use, or a callee breaks its own `ensures` (see its status)"
                     ),
+                );
+            } else if let (Ok(Some(res)), Kind::Ensures(i)) = (&ran, kind)
+                && let Err(e @ Fail::DivZero(..)) = interp::ensures_holds(p, f, &args, res, *i)
+            {
+                // Not a verifier bug: the clause itself is undefined here, and its divisor
+                // obligation reports that.
+                set(&mut d, "status", json!("unknown"));
+                set(
+                    &mut d,
+                    "message",
+                    json!(format!(
+                        "the clause has no value on this input: {} (see its divisor obligation)",
+                        describe_fail(src, p, &e)
+                    )),
                 );
             } else {
                 set(&mut d, "status", json!("unknown"));

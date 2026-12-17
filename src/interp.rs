@@ -88,7 +88,12 @@ pub fn eval(p: &Program, e: &Expr, env: &Env, mode: Mode) -> Result<Val, Fail> {
                 callee.insert(pn.clone(), eval(p, a, env, mode)?);
             }
             for (i, r) in f.requires.iter().enumerate() {
-                if !boolean(eval(p, r, &callee, Mode::Spec)?) {
+                // A clause with no value (it divides by zero) isn't met either.
+                let met = match eval(p, r, &callee, Mode::Spec) {
+                    Err(Fail::DivZero(..)) => false,
+                    v => boolean(v?),
+                };
+                if !met {
                     return Err(Fail::Pre {
                         at: e.lo,
                         callee: name.clone(),
@@ -118,7 +123,8 @@ pub fn eval(p: &Program, e: &Expr, env: &Env, mode: Mode) -> Result<Val, Fail> {
                         // quotient (only i64::MIN / -1 leaves i64). `%` always fits.
                         BinOp::Div | BinOp::Rem if y == 0 => return Err(Fail::DivZero(e.lo, e.hi)),
                         BinOp::Div => arith(x.checked_div(y))?,
-                        BinOp::Rem => arith(x.checked_rem(y))?,
+                        // Only MIN % -1 makes `checked_rem` fail; its exact remainder is 0.
+                        BinOp::Rem => arith(Some(x.wrapping_rem(y)))?,
                         BinOp::Lt => Val::Bool(x < y),
                         BinOp::Le => Val::Bool(x <= y),
                         BinOp::Gt => Val::Bool(x > y),

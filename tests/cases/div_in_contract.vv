@@ -1,4 +1,45 @@
-// expect-error: aren't allowed in contracts
-fn f(x: i64) -> i64
+// expect: half=proven bad_req=disproven ordered_req=proven bad_ens=disproven guarded_ens=proven wrong=disproven callee_safe=proven caller=proven short=proven
+fn half(x: i64) -> i64
+    requires x >= 0
     ensures result == x / 2
-{ x }
+    ensures x % 2 == 0 || x % 2 == 1
+{ x / 2 }
+
+fn bad_req(x: i64, y: i64) -> i64
+    requires x / y > 0
+{ 0 }
+
+fn ordered_req(x: i64, y: i64) -> i64
+    requires y != 0
+    requires x / y > 0
+{ 0 }
+
+fn bad_ens(x: i64) -> i64
+    requires x >= 0
+    ensures x / result >= 0
+{ 0 }
+
+fn guarded_ens(x: i64) -> i64
+    requires x >= 0
+    ensures result > 0
+    ensures x / result >= 0
+{ 1 }
+
+fn wrong(x: i64) -> i64
+    requires x >= 0
+    ensures result == x / 3
+{ x / 2 }
+
+fn callee_safe(x: i64) -> i64
+    requires x > 0
+    ensures result == 100 / x
+{ 100 / x }
+
+fn caller() -> i64
+    ensures result == 20
+{ callee_safe(5) }
+
+fn short(x: i64, y: i64) -> i64
+    requires y != 0 && x / y >= 0
+    ensures result > 0 ==> x / result >= 1
+{ if y > 0 { x / y } else { 0 } }
