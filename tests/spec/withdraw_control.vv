@@ -1,0 +1,12 @@
+// The control: without the exact-debit rule, "accept without debiting" verifies. This shows
+// the mutant test can fail. Never weaken the approved contract itself.
+type Cents = i64;
+
+fn accept_no_debit(balance: Cents, amount: Cents) -> (bool, Cents)
+    requires amount > 0
+    requires balance >= -5000
+    ensures accept_exactly_within_limit: result.0 == (balance - amount >= -5000)
+    ensures reject_unchanged: !result.0 ==> result.1 == balance
+{
+    if balance >= amount - 5000 { (true, balance) } else { (false, balance) }
+}

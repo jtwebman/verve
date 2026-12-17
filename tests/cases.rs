@@ -6,8 +6,11 @@ use std::process::Command;
 
 const BIN: &str = env!("CARGO_BIN_EXE_verve");
 
+/// A fresh, empty directory. A counter keeps it unique even if two tests pick the same name.
 fn scratch(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("verve-test-{}-{name}", std::process::id()));
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let d = std::env::temp_dir().join(format!("verve-test-{}-{n}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
@@ -647,4 +650,44 @@ fn compare_rejects_forged_examples() {
     for word in ["\"weakened\"", "\"some\"", "\"new\""] {
         assert!(!text.contains(word), "forged example in {r:#}");
     }
+}
+
+/// plan.md "Testing the spec": the approved withdraw contract catches seven broken bodies, each
+/// with a replayed counterexample on an `ensures` clause (not just an overflow). The control,
+/// with the exact-debit rule removed, lets "accept without debiting" verify.
+#[test]
+fn spec_catches_seven_broken_withdrawals() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/spec");
+    let (_, r, _) = check(&dir.join("withdraw_mutants.vv"), &scratch("mutants"), &[]);
+    let obls = r["obligations"].as_array().unwrap();
+    let func = |name: &str| {
+        r["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == name)
+            .unwrap_or_else(|| panic!("missing {name}"))["status"]
+            .clone()
+    };
+    assert_eq!(func("withdraw"), "proven", "{r:#}");
+    for m in [
+        "always_accept",
+        "always_reject",
+        "reject_at_floor",
+        "extra_cent",
+        "change_on_reject",
+        "accept_no_debit",
+        "debit_twice",
+    ] {
+        let caught = obls.iter().any(|o| {
+            let name = o["obligation"].as_str().unwrap();
+            name.starts_with(&format!("{m}.ensures."))
+                && !name.ends_with(".premise")
+                && o["status"] == "disproven"
+                && o.get("actual").is_some()
+        });
+        assert!(caught, "{m} was not caught by an ensures clause: {r:#}");
+    }
+    let (_, c, _) = check(&dir.join("withdraw_control.vv"), &scratch("control"), &[]);
+    assert_eq!(c["functions"][0]["status"], "proven", "{c:#}");
 }
