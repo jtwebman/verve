@@ -2034,3 +2034,36 @@ fn dead_branch_lets_stay_small() {
     assert!(run(&["check", file]).contains("fn f: proven"));
     assert!(run(&["examples", file, "f"]).contains("f(1) = true"));
 }
+
+/// An incomplete stored model (a gap or a value cut off mid-print) is thrown away and the
+/// problem solved again, so it can't block the real answer.
+#[test]
+fn incomplete_stored_models_are_replaced() {
+    let dir = scratch("partial-model");
+    let file = dir.join("f.vv");
+    std::fs::write(
+        &file,
+        "fn f(x: i64) -> i64\n    ensures result > 0\n{ x }\n",
+    )
+    .unwrap();
+    let ev = dir.join("ev");
+    let (_, r, _) = check(&file, &ev, &[]);
+    let ens = |r: &Value| {
+        r["obligations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["obligation"] == "f.ensures[0]")
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(ens(&r)["status"], "disproven", "{r:#}");
+    let model = ev.join(format!("{}.model", ens(&r)["hash"].as_str().unwrap()));
+    for partial in ["sat\n", "sat\n(\n(define-fun v_x_1 () Int (- 12\n"] {
+        std::fs::write(&model, partial).unwrap();
+        let (_, r, _) = check(&file, &ev, &[]);
+        let o = ens(&r);
+        assert!(o["status"] == "disproven" && o["replayed"] == true, "{o}");
+        assert_ne!(std::fs::read_to_string(&model).unwrap(), partial);
+    }
+}
