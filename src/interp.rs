@@ -42,6 +42,8 @@ pub enum Fail {
         callee: String,
         index: usize,
     },
+    /// Division or remainder by zero (expression byte span).
+    DivZero(usize, usize),
     /// Execution reached a `todo`.
     Hole(usize),
     /// A contract's math got too big for this interpreter.
@@ -112,6 +114,11 @@ pub fn eval(p: &Program, e: &Expr, env: &Env, mode: Mode) -> Result<Val, Fail> {
                         BinOp::Add => arith(x.checked_add(y))?,
                         BinOp::Sub => arith(x.checked_sub(y))?,
                         BinOp::Mul => arith(x.checked_mul(y))?,
+                        // i128 `/` and `%` truncate like Rust's i64 ones; `arith` range-checks the
+                        // quotient (only i64::MIN / -1 leaves i64). `%` always fits.
+                        BinOp::Div | BinOp::Rem if y == 0 => return Err(Fail::DivZero(e.lo, e.hi)),
+                        BinOp::Div => arith(x.checked_div(y))?,
+                        BinOp::Rem => arith(x.checked_rem(y))?,
                         BinOp::Lt => Val::Bool(x < y),
                         BinOp::Le => Val::Bool(x <= y),
                         BinOp::Gt => Val::Bool(x > y),

@@ -47,6 +47,9 @@ One encoding replays every demo proof in Carcara with no `hole` or unchecked ste
 - [x] Tests: 7 withdraw mutants + control, type and recursion errors, overflow, call preconditions, weak callee contracts, vacuity, holes.
 - [x] Local gate instead of CI (CI is costly): git hooks run fmt, clippy, tests and `m1/run.sh` plus a fresh-context AI review on every commit and push. The GitHub workflow exists but is disabled.
 - [x] Vacuous `ensures` check: flag implications whose premise can't happen (the plan's `vacuous` for rules, not just `requires`). Top-level `A ==> B` only; nested implications are a later step.
-- [ ] `%` and `/`: needs a checkable nonzero-divisor rewrite first (see `rules/README.md`).
+- [x] `%` and `/`: truncating, like Rust. A divisor obligation per op; quotient and remainder are fresh constants defined by linear facts (plus SMT `div` for constant divisors), so `mod` never reaches the checker. Code only, not contracts.
+- [ ] Carcara rejects some cvc5 proofs with a sort error: cvc5 prints fractional coefficients on Int terms (`(* 1/2 x)`). Hits nonlinear `*` (e.g. `amount * pct`) and some facts mixing several divisions; those come out `unsupported`. A retry with cvc5 `--simplification=none` already fixes some. Investigating the rest.
+- [ ] `/` and `%` in contracts (needs a meaning for a zero divisor there).
+- [ ] Codegen note: x86 `idiv` traps on `i64::MIN % -1`, but Verve defines it as 0; the backend must special-case it.
 - [x] Let-bound names in `verve holes` scope lists (innermost `let` hides an outer name).
 - [x] Assume each executed op's range in later goals (execution stops at the first overflow). Today an op after one that must overflow (`x + 1 + 1` with `x == i64::MAX`) is `unknown`, not proven unreachable.

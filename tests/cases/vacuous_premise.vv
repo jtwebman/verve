@@ -1,4 +1,4 @@
-// expect: f=vacuous g=proven three=proven h=proven
+// expect: f=vacuous g=proven three=proven h=proven h_div=proven
 fn f(x: i64) -> i64
     requires x >= 0 && x <= 10
     ensures result > 100 ==> result == 7
@@ -16,3 +16,7 @@ fn three() -> i64
 fn h() -> i64
     ensures result == 7 ==> result > 0
 { three() }
+
+fn h_div() -> i64
+    ensures result == 7 ==> result > 0
+{ three() / 1 }

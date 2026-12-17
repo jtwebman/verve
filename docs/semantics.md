@@ -1,4 +1,4 @@
-# Verve semantics (verve-ir-1)
+# Verve semantics (verve-ir-2)
 
 This is the meaning `verve check`, the interpreter and every backend must agree on. When the meaning changes, `SEMANTICS` in `src/vc.rs` changes too, and every stored proof is rechecked.
 
@@ -13,6 +13,7 @@ This is the meaning `verve check`, the interpreter and every backend must agree 
 ## Two kinds of math
 
 - **Code** (function bodies) uses checked `i64`. The result of every `+`, `-`, `*` and unary `-` that runs must fit in `i64`. That's a proof obligation, checked on exactly the path where the operation runs. Operations run in order (operands first) and running stops at the first one that would overflow, so each obligation may assume every earlier operation on its path fit. An operation that can only run after an overflow is unreachable and proven. Code never wraps and never traps at run time, because a program only passes `verve check` after every such obligation is proven.
+- **Division** in code: `a / b` rounds toward zero and `a % b` has the sign of `a` (or is 0), exactly like Rust's `i64` `/` and `%`. Each one that runs needs a proven nonzero divisor. `/` also needs a range proof: `i64::MIN / -1` is its only overflow. `%` always fits, and `i64::MIN % -1` is 0. Contracts can't use `/` or `%` yet.
 - **Contracts** (`requires`, `ensures`) use exact math on unbounded integers. `balance - amount >= -5000` in a contract means the true mathematical difference, even where code would overflow.
 
 ## Evaluation

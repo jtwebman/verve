@@ -32,6 +32,10 @@ pub enum BinOp {
     Add,
     Sub,
     Mul,
+    /// Truncating division (rounds toward zero), like Rust's `i64` `/`.
+    Div,
+    /// Remainder with the sign of the left side, like Rust's `i64` `%`.
+    Rem,
     Eq,
     Ne,
     Lt,
@@ -126,9 +130,9 @@ enum Tok {
     Eof,
 }
 
-const PUNCT: [&str; 22] = [
+const PUNCT: [&str; 24] = [
     "==>", "->", "==", "!=", "<=", ">=", "&&", "||", "(", ")", "{", "}", ",", ";", ":", ".", "+",
-    "-", "*", "!", "<", ">",
+    "-", "*", "/", "%", "!", "<", ">",
 ];
 
 fn lex(src: &str) -> Result<Vec<(Tok, usize, usize)>, Error> {
@@ -408,10 +412,19 @@ impl Parser {
     fn product(&mut self) -> PResult<Expr> {
         let lo = self.at();
         let mut lhs = self.unary()?;
-        while self.eat("*") {
+        loop {
+            let op = if self.eat("*") {
+                BinOp::Mul
+            } else if self.eat("/") {
+                BinOp::Div
+            } else if self.eat("%") {
+                BinOp::Rem
+            } else {
+                break;
+            };
             let rhs = self.unary()?;
             lhs = mk(
-                ExprKind::Binary(BinOp::Mul, Box::new(lhs), Box::new(rhs)),
+                ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)),
                 lo,
                 self.prev_end(),
             );

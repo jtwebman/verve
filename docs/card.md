@@ -1,4 +1,4 @@
-# Verve language card (semantics verve-ir-1)
+# Verve language card (semantics verve-ir-2)
 
 Verve programs are written by AI and proven by machine. Every function has a contract. `verve check` proves the code meets it, or shows a concrete input where it fails.
 
@@ -21,13 +21,13 @@ fn name(a: A, b: B) -> R
 ```
 
 - Contracts use exact math: `a + b` in `requires`/`ensures` never overflows.
-- Code uses checked `i64`: every `+`, `-`, `*` and negation must be proven to stay in range, on the path where it runs.
+- Code uses checked `i64`: every `+`, `-`, `*`, `/` and negation must be proven to stay in range, on the path where it runs. Every `/` and `%` needs a proven nonzero divisor. `/` rounds toward zero; `%` takes the sign of the left side (like Rust).
 - Calls are modular: a caller must prove the callee's `requires`, and only knows the callee's `ensures`.
 - No recursion, no loops yet, no calls inside contracts.
 
 ## Expressions
 
-- Arithmetic `+ - *`, comparisons `== != < <= > >=` (not chained), logic `&& || !` and `==>` (implies).
+- Arithmetic `+ - * / %` (`/` and `%` in code only, not in contracts), comparisons `== != < <= > >=` (not chained), logic `&& || !` and `==>` (implies).
 - `if c { .. } else { .. }` is an expression; both branches have the same type. `else if` works.
 - `&&`, `||` and `==>` short-circuit: the right side runs only when needed.
 - `todo` is a typed hole. The program still type-checks, `verve holes` lists it, and `verve check` won't pass until it's filled.

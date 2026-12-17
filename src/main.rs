@@ -160,6 +160,7 @@ fn describe_fail(src: &str, e: &Fail) -> String {
             index,
         } => format!("call at {} breaks `{callee}` requires[{index}]", at(*lo)),
         Fail::Hole(lo) => format!("reached `todo` at {}", at(*lo)),
+        Fail::DivZero(lo, hi) => format!("division by zero at {}: `{}`", at(*lo), &src[*lo..*hi]),
         Fail::SpecOverflow(lo) => format!("contract math too large at {}", at(*lo)),
     }
 }
@@ -465,6 +466,7 @@ fn obligation(
                         interp::ensures_holds(p, f, &args, res, *i) == Ok(false)
                     }
                     (Err(Fail::Overflow(lo, hi)), Kind::Range) => (*lo, *hi) == (o.lo, o.hi),
+                    (Err(Fail::DivZero(lo, hi)), Kind::Divisor) => (*lo, *hi) == (o.lo, o.hi),
                     (Err(Fail::Pre { at, callee, index }), Kind::CallPre(c, i)) => {
                         *at == o.lo && callee == c && index == i
                     }

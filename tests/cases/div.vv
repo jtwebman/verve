@@ -1,0 +1,35 @@
+// expect: half=proven avg=proven split=proven by_zero=disproven min_div=disproven rem_sign=proven wrong_half=disproven rem_by_zero=disproven
+fn half(x: i64) -> i64
+    ensures result + result == x || result + result + 1 == x || result + result - 1 == x
+{ x / 2 }
+
+fn avg(a: i64, b: i64) -> i64
+    requires a >= 0 && b >= 0
+    ensures result >= 0
+{ a / 2 + b / 2 }
+
+fn split(cents: i64, ways: i64) -> (i64, i64)
+    requires cents >= 0 && ways > 0
+    ensures result.0 * ways + result.1 == cents
+    ensures result.1 >= 0 && result.1 < ways
+{ (cents / ways, cents % ways) }
+
+fn by_zero(x: i64, y: i64) -> i64 { x / y }
+
+fn min_div(x: i64) -> i64
+    requires x != 0
+{ x / -1 }
+
+fn rem_sign(x: i64) -> i64
+    requires x < 0
+    ensures result <= 0 && result > -10
+{ x % 10 }
+
+fn wrong_half(x: i64) -> i64
+    requires x >= 0
+    ensures result * 2 == x
+{ x / 2 }
+
+fn rem_by_zero(x: i64) -> i64
+    requires x > 5
+{ 10 % (x - x) }

@@ -9,7 +9,7 @@ use crate::syntax::*;
 use std::collections::HashMap;
 
 /// Bumped whenever the meaning of an obligation changes; part of every evidence hash.
-pub const SEMANTICS: &str = "verve-ir-1";
+pub const SEMANTICS: &str = "verve-ir-2";
 
 #[derive(Clone, Debug)]
 enum T {
@@ -36,6 +36,8 @@ pub enum Kind {
     Range,
     /// The premise `A` of `ensures` clause i, `A ==> B`, holds on some run (expect sat).
     Premise(usize),
+    /// A `/` or `%` that runs has a nonzero divisor.
+    Divisor,
     /// A call meets the callee's `requires` clause i.
     CallPre(String, usize),
 }
@@ -218,10 +220,14 @@ impl Gen<'_> {
                     _ => {}
                 }
                 let y = self.tr(f, b, env, &pc2, code).s().to_string();
+                if matches!(op, BinOp::Div | BinOp::Rem) {
+                    return T::S(self.div(e, pc, *op, &x, &y));
+                }
                 let sym = match op {
                     BinOp::Add => "+",
                     BinOp::Sub => "-",
                     BinOp::Mul => "*",
+                    BinOp::Div | BinOp::Rem => unreachable!(),
                     BinOp::Eq => "=",
                     BinOp::Lt => "<",
                     BinOp::Le => "<=",
@@ -298,6 +304,60 @@ impl Gen<'_> {
         v
     }
 
+    /// `x / y` or `x % y` in code (the checker keeps them out of contracts). SMT `div`/`mod`
+    /// can't be proof-checked (see rules/README.md), so the quotient `q` and remainder `r` are
+    /// fresh constants defined by linear facts: x = y*q + r, |r| < |y|, and r is 0 or has x's
+    /// sign. That is truncating division, exactly Rust's i64 `/` and `%`.
+    fn div(&mut self, e: &Expr, pc: &[String], op: BinOp, x: &str, y: &str) -> String {
+        let nonzero = format!("(not (= {y} 0))");
+        self.goals.push((
+            Kind::Divisor,
+            e.lo,
+            e.hi,
+            pc.to_vec(),
+            nonzero.clone(),
+            self.ran.len(),
+        ));
+        // Running stops at a zero divisor, so later goals may assume it wasn't.
+        let mut here = pc.to_vec();
+        here.push(nonzero);
+        self.ran
+            .push(format!("(=> {} {})", and(pc), here.last().unwrap()));
+        let q = self.declare("div_q", &Ty::I64).s().to_string();
+        let r = self.declare("div_r", &Ty::I64).s().to_string();
+        // q and r by their properties: x = y*q + r, |r| < |y|, r is 0 or has x's sign.
+        let abs = |t: &str| format!("(ite (>= {t} 0) {t} (- {t}))");
+        let mut facts = vec![
+            format!("(= {x} (+ (* {y} {q}) {r}))"),
+            format!("(< {} {})", abs(&r), abs(y)),
+            format!("(or (= {r} 0) (and (> {x} 0) (> {r} 0)) (and (< {x} 0) (< {r} 0)))"),
+        ];
+        match const_val(y) {
+            // A nonzero constant also gets q via SMT `div` by a positive constant (made
+            // truncating). The same fact twice over, but cvc5 finds checkable proofs for
+            // more goals with both (see rules/README.md on `div`).
+            Some(c) if c != 0 => {
+                let a = c.unsigned_abs();
+                let t = format!("(ite (>= {x} 0) (div {x} {a}) (- (div (- {x}) {a})))");
+                facts.push(format!(
+                    "(= {q} {})",
+                    if c > 0 { t } else { format!("(- {t})") }
+                ));
+            }
+            _ => self.nonlinear = true,
+        }
+        for fact in facts {
+            self.ran.push(format!("(=> {} {fact})", and(&here)));
+        }
+        if op == BinOp::Div {
+            // Only i64::MIN / -1 leaves i64; a remainder always fits.
+            self.range(e, pc, &q);
+            q
+        } else {
+            r
+        }
+    }
+
     fn range(&mut self, e: &Expr, pc: &[String], t: &str) {
         let r = in_range(t);
         let n = self.ran.len();
@@ -308,6 +368,13 @@ impl Gen<'_> {
         } else {
             format!("(=> {} {r})", and(pc))
         });
+    }
+}
+
+fn const_val(s: &str) -> Option<i128> {
+    match s.strip_prefix("(- ").and_then(|t| t.strip_suffix(')')) {
+        Some(n) => n.parse::<i128>().ok().map(|n| -n),
+        None => s.parse().ok(),
     }
 }
 
@@ -397,6 +464,7 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
         ),
     }];
     let mut ranges = 0;
+    let mut divisors = 0;
     for (kind, lo, hi, pc, goal, ran) in g.goals {
         let name = match &kind {
             Kind::Ensures(i) => format!("{}.ensures[{i}]", f.name),
@@ -405,6 +473,10 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
                 format!("{}.range[{}]", f.name, ranges - 1)
             }
             Kind::CallPre(c, i) => format!("{}.call({c}).requires[{i}]", f.name),
+            Kind::Divisor => {
+                divisors += 1;
+                format!("{}.divisor[{}]", f.name, divisors - 1)
+            }
             Kind::Vacuity | Kind::Premise(_) => unreachable!(),
         };
         let claim = if pc.is_empty() {

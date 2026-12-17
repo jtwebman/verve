@@ -116,6 +116,38 @@ pub fn prove(t: &Tools, smt: &str) -> Outcome {
     if !t.solver {
         return Outcome::Unknown(format!("{note}no valid evidence and the solver is off"));
     }
+    let first = solve(t, &h, &problem, &proof, &model, &note, &[]);
+    // cvc5's simplifier sometimes leaves Int terms with fractional coefficients (`(* 1/2 x)`) in
+    // a proof, which Carcara rejects as a sort error. Without it, cvc5 often finds a proof that
+    // checks. Carcara still judges every proof, so this only ever turns `unsupported` into a
+    // checked `proven`.
+    if let Outcome::Unsupported(_) = first {
+        let second = solve(
+            t,
+            &h,
+            &problem,
+            &proof,
+            &model,
+            &note,
+            &["--simplification=none"],
+        );
+        if let Outcome::Proven { .. } = second {
+            return second;
+        }
+    }
+    first
+}
+
+/// One cvc5 run on `problem` (with `extra` options), its proof checked by Carcara.
+fn solve(
+    t: &Tools,
+    h: &str,
+    problem: &Path,
+    proof: &Path,
+    model: &Path,
+    note: &str,
+    extra: &[&str],
+) -> Outcome {
     let out = Command::new(&t.cvc5)
         .args([
             "--lang=smt2",
@@ -125,8 +157,9 @@ pub fn prove(t: &Tools, smt: &str) -> Outcome {
             "--proof-granularity=dsl-rewrite",
             "--proof-alethe-res-pivots",
         ])
+        .args(extra)
         .arg(format!("--tlimit={}", t.timeout_ms))
-        .arg(&problem)
+        .arg(problem)
         .output();
     let out = match out {
         Ok(o) => o,
@@ -147,9 +180,9 @@ pub fn prove(t: &Tools, smt: &str) -> Outcome {
             }
             let tmp = t.evidence.join(format!("{h}.alethe.new"));
             let _ = std::fs::write(&tmp, &steps);
-            match carcara(t, &tmp, &problem) {
+            match carcara(t, &tmp, problem) {
                 Ok(()) => {
-                    let _ = std::fs::rename(&tmp, &proof);
+                    let _ = std::fs::rename(&tmp, proof);
                     Outcome::Proven {
                         cached: false,
                         proof_bytes: steps.len(),
@@ -162,7 +195,7 @@ pub fn prove(t: &Tools, smt: &str) -> Outcome {
             }
         }
         Some("sat") => {
-            let _ = std::fs::write(&model, &text);
+            let _ = std::fs::write(model, &text);
             Outcome::Sat(parse_model(&text))
         }
         Some(other) => {
@@ -330,6 +363,9 @@ fn eval_smt(e: &Sx, env: &HashMap<String, SmtVal>) -> Option<SmtVal> {
         ("+", 2) => Int(int(0)?.checked_add(int(1)?)?),
         ("-", 2) => Int(int(0)?.checked_sub(int(1)?)?),
         ("*", 2) => Int(int(0)?.checked_mul(int(1)?)?),
+        // SMT-LIB `div` is Euclidean (remainder in 0..|n|), which is Rust's `div_euclid`.
+        // `None` for a zero divisor: SMT-LIB leaves it open, so we can't confirm anything.
+        ("div", 2) if int(1)? != 0 => Int(int(0)?.checked_div_euclid(int(1)?)?),
         ("<", 2) => Bool(int(0)? < int(1)?),
         ("<=", 2) => Bool(int(0)? <= int(1)?),
         (">", 2) => Bool(int(0)? > int(1)?),
@@ -411,6 +447,20 @@ mod tests {
         // Values must be plain literals of the declared sort.
         assert!(!model_satisfies(smt, &m("(+ 4 1)", "true")));
         assert!(!model_satisfies(smt, &m("5", "0")));
+        // SMT `div` is Euclidean; a zero divisor can't be confirmed.
+        let d = "(declare-const x Int)\n(assert (= (div x 2) (- 4)))\n(assert (= (div x (- 2)) 4))\n(check-sat)\n";
+        assert!(model_satisfies(
+            d,
+            &HashMap::from([("x".into(), "(- 7)".into())])
+        ));
+        assert!(!model_satisfies(
+            d,
+            &HashMap::from([("x".into(), "(- 6)".into())])
+        ));
+        assert!(!model_satisfies(
+            "(declare-const x Int)\n(assert (= (div x 0) 0))\n(check-sat)\n",
+            &HashMap::from([("x".into(), "1".into())])
+        ));
         // Untaken branches aren't evaluated, even when they'd overflow i128.
         let big = "(declare-const x Int)\n(assert (ite (> x 0) true (> (* 170141183460469231731687303715884105727 2) 0)))\n\
                    (assert (or (> x 0) (> (* 170141183460469231731687303715884105727 2) 0)))\n(check-sat)\n";

@@ -180,7 +180,17 @@ impl Checker<'_> {
                             t
                         };
                         match op {
-                            BinOp::Add | BinOp::Sub | BinOp::Mul if t.is_int() => t,
+                            BinOp::Div | BinOp::Rem if self.mode != Mode::Body => {
+                                return Err(err(
+                                    at,
+                                    "`/` and `%` aren't allowed in contracts yet".into(),
+                                ));
+                            }
+                            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+                                if t.is_int() =>
+                            {
+                                t
+                            }
                             BinOp::Eq | BinOp::Ne if t.is_int() || t == Ty::Bool => Ty::Bool,
                             BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge if t.is_int() => Ty::Bool,
                             _ => return Err(err(at, format!("operator not defined for `{t}`"))),
