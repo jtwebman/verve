@@ -53,3 +53,15 @@ One encoding replays every demo proof in Carcara with no `hole` or unchecked ste
 - [ ] Codegen note: x86 `idiv` traps on `i64::MIN % -1`, but Verve defines it as 0; the backend must special-case it.
 - [x] Let-bound names in `verve holes` scope lists (innermost `let` hides an outer name).
 - [x] Assume each executed op's range in later goals (execution stops at the first overflow). Today an op after one that must overflow (`x + 1 + 1` with `x == i64::MAX`) is `unknown`, not proven unreachable.
+
+## M3: English workflow through the CLI
+
+Exit (from `plan.md`): the overdraft demo runs end to end with change reports and checked proofs; an unapproved weakening is blocked; all seven broken withdrawals give replayed counterexamples and the weakened-contract control verifies; a fresh model passes the language-card test.
+
+- [ ] Clause labels: `ensures name: expr` (and `requires`), so every obligation has a stable name (`withdraw.ensures.accept_within_limit`) that survives edits and reordering.
+- [ ] `verve compare OLD NEW FUNC`: compare two versions of a function's contract on the inputs both allow. Per clause: kept, stronger or weaker, each with a checked proof or a replayed example. List inputs the new `requires` newly allows or rejects, with an example each.
+- [ ] Spec mutation testing: `verve mutants FILE FUNC` makes small broken variants of the body (flip a comparison, off-by-one constants, swap branches, drop an update) and reports any the contract fails to catch, as a hint that a rule is missing.
+- [ ] Change report: `verve report OLD NEW` lists added, removed and kept guarantees, changed behavior on examples, affected callers, reused proofs (evidence cache hits) and open obligations. It marks which differences are proven, which come from replayed examples, and which are the AI's reading.
+- [ ] Approved rules: a protected record of the approved contracts. `verve check` fails a change that weakens an approved rule (narrower inputs, weaker guarantee, dropped clause) unless a human approved it. How the human approves is an open question.
+- [ ] Overdraft demo script: the five steps from `plan.md` as a scripted CLI session with the expected outputs, run by the tests.
+- [ ] Language-card test harness: a fresh model gets only `verve learn`, the examples and an English task in an empty directory; hidden behavior checks score the result. Record tokens, first-try result and repairs.
