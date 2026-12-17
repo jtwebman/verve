@@ -32,5 +32,20 @@ One encoding replays every demo proof in Carcara with no `hole` or unchecked ste
 ### M1 follow-ups
 
 - [ ] Pin Carcara to `main` at `d353dcb` until a release includes `poly_simp`, `evaluate` and `rare_rewrite`.
-- [ ] Generate `rules.rare` from the RARE files in cvc5's source at 1.5.0, instead of writing it by hand.
-- [ ] Add an automatic "wrong rule must fail" test to `m1/lia/run.sh` (the bit-vector side has one).
+- [x] Generate the rules from cvc5's source at 1.5.0 (`rules/gen.py`, 89 rules).
+- [x] Add an automatic "wrong rule must fail" test to `m1/lia/run.sh`.
+
+## M2: Tiny typed IR, text view, interpreter, verifier
+
+- [x] Rust/Verus-like text view: parser and type checker (distinct types, checked `i64`, pairs, `if`, `let`, calls, `todo`, no recursion).
+- [x] Reference interpreter (`verve run`).
+- [x] Obligations per function (`ensures`, range of every executed op, call `requires`, vacuity) as QF_LIA problems.
+- [x] cvc5 to Carcara pipeline; counterexamples replayed in the interpreter; JSON diagnostics.
+- [x] Evidence cache by obligation hash; replay without the solver; swapped proof rejected.
+- [x] Holes (`verve holes`) and `conditional` callers.
+- [x] `docs/semantics.md` and the first language card (`verve learn`), with its examples proven in tests.
+- [x] Tests: 7 withdraw mutants + control, type and recursion errors, overflow, call preconditions, weak callee contracts, vacuity, holes.
+- [ ] CI on GitHub Actions running `cargo test` and `m1/run.sh` (in progress on branch `ci-setup`).
+- [ ] Vacuous `ensures` check: flag implications whose premise can't happen (the plan's `vacuous` for rules, not just `requires`).
+- [ ] `%` and `/`: needs a checkable nonzero-divisor rewrite first (see `rules/README.md`).
+- [ ] Let-bound names in `verve holes` scope lists (today only parameters are listed).
