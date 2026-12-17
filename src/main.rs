@@ -141,13 +141,13 @@ fn cmd_run(file: &str, func: &str, raw: &[&str]) -> i32 {
             1
         }
         Err(e) => {
-            eprintln!("{}", describe_fail(&src, &e));
+            eprintln!("{}", describe_fail(&src, &p, &e));
             1
         }
     }
 }
 
-fn describe_fail(src: &str, e: &Fail) -> String {
+fn describe_fail(src: &str, p: &Program, e: &Fail) -> String {
     let at = |lo: usize| {
         let (l, c) = line_col(src, lo);
         format!("{l}:{c}")
@@ -158,7 +158,12 @@ fn describe_fail(src: &str, e: &Fail) -> String {
             at: lo,
             callee,
             index,
-        } => format!("call at {} breaks `{callee}` requires[{index}]", at(*lo)),
+        } => format!(
+            "call at {} breaks `{callee}` {}",
+            at(*lo),
+            p.func(callee)
+                .map_or(format!("requires[{index}]"), |f| f.requires_name(*index))
+        ),
         Fail::Hole(lo) => format!("reached `todo` at {}", at(*lo)),
         Fail::DivZero(lo, hi) => format!("division by zero at {}: `{}`", at(*lo), &src[*lo..*hi]),
         Fail::SpecOverflow(lo) => format!("contract math too large at {}", at(*lo)),
@@ -473,7 +478,7 @@ fn obligation(
                     _ => false,
                 };
             if let Err(e) = &ran {
-                set(&mut d, "actual", json!(describe_fail(src, e)));
+                set(&mut d, "actual", json!(describe_fail(src, p, e)));
             }
             set(&mut d, "replayed", json!(replayed));
             if replayed {

@@ -1,4 +1,4 @@
-# Verve language card (semantics verve-ir-2)
+# Verve language card (semantics verve-ir-3)
 
 Verve programs are written by AI and proven by machine. Every function has a contract. `verve check` proves the code meets it, or shows a concrete input where it fails.
 
@@ -14,6 +14,7 @@ Verve programs are written by AI and proven by machine. Every function has a con
 fn name(a: A, b: B) -> R
     requires <bool>      // zero or more; callers must make these true
     ensures <bool>       // zero or more; `result` is the return value
+    ensures name: <bool> // an optional label gives the clause a stable name
 {
     let x: T = <expr>;   // zero or more typed lets
     <expr>               // the result

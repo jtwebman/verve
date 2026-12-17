@@ -463,3 +463,27 @@ fn forged_premise_models_are_rejected() {
         .expect("the premise check must be reported once it isn't ok");
     assert_eq!(premise["status"], "unknown", "{premise}");
 }
+
+/// Labeled clauses name their obligations, and a call stops at the first broken `requires`.
+#[test]
+fn labels_name_obligations() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cases/labels.vv");
+    let (_, r, _) = check(&file, &scratch("labels"), &[]);
+    let status = |name: &str| {
+        r["obligations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["obligation"] == name)
+            .unwrap_or_else(|| panic!("missing {name}: {r:#}"))["status"]
+            .clone()
+    };
+    assert_eq!(status("withdraw.ensures.accept_within_limit"), "proven");
+    assert_eq!(status("withdraw.ensures.reject_unchanged"), "proven");
+    assert_eq!(
+        status("caller.call(withdraw).requires.positive"),
+        "disproven"
+    );
+    // With amount = 0 the call already stops at `positive`, so `floor_ok` can't be broken.
+    assert_eq!(status("caller.call(withdraw).requires.floor_ok"), "proven");
+}

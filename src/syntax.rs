@@ -91,8 +91,29 @@ pub struct Func {
     pub ret: Ty,
     pub requires: Vec<Expr>,
     pub ensures: Vec<Expr>,
+    /// Optional clause labels (`ensures name: expr`), parallel to `requires` / `ensures`.
+    pub requires_labels: Vec<Option<String>>,
+    pub ensures_labels: Vec<Option<String>>,
     pub body: Expr,
     pub lo: usize,
+}
+
+impl Func {
+    /// Stable name of `requires` clause i: `requires.label`, or `requires[i]` without a label.
+    pub fn requires_name(&self, i: usize) -> String {
+        clause_name("requires", &self.requires_labels[i], i)
+    }
+    /// Stable name of `ensures` clause i: `ensures.label`, or `ensures[i]` without a label.
+    pub fn ensures_name(&self, i: usize) -> String {
+        clause_name("ensures", &self.ensures_labels[i], i)
+    }
+}
+
+fn clause_name(kind: &str, label: &Option<String>, i: usize) -> String {
+    match label {
+        Some(l) => format!("{kind}.{l}"),
+        None => format!("{kind}[{i}]"),
+    }
 }
 
 #[derive(Debug, Default)]
@@ -301,14 +322,32 @@ impl Parser {
         self.expect("->")?;
         let ret = self.ty()?;
         let (mut requires, mut ensures) = (Vec::new(), Vec::new());
+        let (mut requires_labels, mut ensures_labels) = (Vec::new(), Vec::new());
         loop {
-            if self.eat("requires") {
-                requires.push(self.expr()?);
+            let (exprs, labels) = if self.eat("requires") {
+                (&mut requires, &mut requires_labels)
             } else if self.eat("ensures") {
-                ensures.push(self.expr()?);
+                (&mut ensures, &mut ensures_labels)
             } else {
                 break;
-            }
+            };
+            // An optional label: `name:` before the expression.
+            let label = match (
+                self.peek().clone(),
+                self.toks.get(self.pos + 1).map(|t| &t.0),
+            ) {
+                (Tok::Ident(n), Some(Tok::Punct(":"))) if !KEYWORDS.contains(&n.as_str()) => {
+                    if labels.contains(&Some(n.clone())) {
+                        return Err(self.err("this label is already used in this function"));
+                    }
+                    self.bump();
+                    self.bump();
+                    Some(n)
+                }
+                _ => None,
+            };
+            labels.push(label);
+            exprs.push(self.expr()?);
         }
         let body = self.block()?;
         Ok(Func {
@@ -317,6 +356,8 @@ impl Parser {
             ret,
             requires,
             ensures,
+            requires_labels,
+            ensures_labels,
             body,
             lo,
         })

@@ -58,7 +58,7 @@ One encoding replays every demo proof in Carcara with no `hole` or unchecked ste
 
 Exit (from `plan.md`): the overdraft demo runs end to end with change reports and checked proofs; an unapproved weakening is blocked; all seven broken withdrawals give replayed counterexamples and the weakened-contract control verifies; a fresh model passes the language-card test.
 
-- [ ] Clause labels: `ensures name: expr` (and `requires`), so every obligation has a stable name (`withdraw.ensures.accept_within_limit`) that survives edits and reordering.
+- [x] Clause labels (optional for now): `ensures name: expr` (and `requires`), so every obligation has a stable name (`withdraw.ensures.accept_within_limit`) that survives edits and reordering.
 - [ ] `verve compare OLD NEW FUNC`: compare two versions of a function's contract on the inputs both allow. Per clause: kept, stronger or weaker, each with a checked proof or a replayed example. List inputs the new `requires` newly allows or rejects, with an example each.
 - [ ] Spec mutation testing: `verve mutants FILE FUNC` makes small broken variants of the body (flip a comparison, off-by-one constants, swap branches, drop an update) and reports any the contract fails to catch, as a hint that a rule is missing.
 - [ ] Change report: `verve report OLD NEW` lists added, removed and kept guarantees, changed behavior on examples, affected callers, reused proofs (evidence cache hits) and open obligations. It marks which differences are proven, which come from replayed examples, and which are the AI's reading.

@@ -9,7 +9,7 @@ use crate::syntax::*;
 use std::collections::HashMap;
 
 /// Bumped whenever the meaning of an obligation changes; part of every evidence hash.
-pub const SEMANTICS: &str = "verve-ir-2";
+pub const SEMANTICS: &str = "verve-ir-3";
 
 #[derive(Clone, Debug)]
 enum T {
@@ -185,6 +185,8 @@ impl Gen<'_> {
                         t.clone(),
                         self.ran.len(),
                     ));
+                    // A call stops at its first broken `requires`, so later ones may assume this held.
+                    self.ran.push(format!("(=> {} {t})", and(pc)));
                     reqs.push(t);
                 }
                 let r = self.declare(&format!("call_{name}"), &callee.ret);
@@ -467,12 +469,16 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
     let mut divisors = 0;
     for (kind, lo, hi, pc, goal, ran) in g.goals {
         let name = match &kind {
-            Kind::Ensures(i) => format!("{}.ensures[{i}]", f.name),
+            Kind::Ensures(i) => format!("{}.{}", f.name, f.ensures_name(*i)),
             Kind::Range => {
                 ranges += 1;
                 format!("{}.range[{}]", f.name, ranges - 1)
             }
-            Kind::CallPre(c, i) => format!("{}.call({c}).requires[{i}]", f.name),
+            Kind::CallPre(c, i) => format!(
+                "{}.call({c}).{}",
+                f.name,
+                p.func(c).unwrap().requires_name(*i)
+            ),
             Kind::Divisor => {
                 divisors += 1;
                 format!("{}.divisor[{}]", f.name, divisors - 1)
@@ -502,7 +508,7 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
     for (i, lo, hi, t) in premises {
         obligations.push(Obligation {
             func: f.name.clone(),
-            name: format!("{}.ensures[{i}].premise", f.name),
+            name: format!("{}.{}.premise", f.name, f.ensures_name(i)),
             kind: Kind::Premise(i),
             lo,
             hi,
