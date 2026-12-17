@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Merge commits get the same checks and review as any other commit.
+exec "$(git rev-parse --show-toplevel)/.githooks/pre-commit"

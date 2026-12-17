@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Every push: each new commit (merges included) needs a passing review of its exact change
+# (first-parent tree -> its tree) and a passing check run on its exact tree. Missing ones
+# (after an amend, a rebase or --no-verify) are done now; ones pre-commit already did are reused.
+# This, not the AI-Review trailer, is what guarantees every pushed commit was reviewed and checked.
+set -euo pipefail
+export GIT_NO_REPLACE_OBJECTS=1   # check exactly what gets sent
+root=$(git rev-parse --show-toplevel)
+# Git runs the hooks from the working tree, so they must be exactly what's committed (and so reviewed).
+if ! git -C "$root" diff --quiet HEAD -- .githooks scripts/check.sh scripts/review.sh scripts/snapshot.sh scripts/agent-guard.py; then
+  echo "verve pre-push: the gate files have uncommitted edits. Commit or undo them. Push blocked."; exit 1
+fi
+dir="$(git rev-parse --absolute-git-dir)/verve-reviews"
+empty=$(git hash-object -t tree /dev/null)
+zero=0000000000000000000000000000000000000000
+# History from before the gate existed (everything on GitHub before the hooks landed) is exempt.
+baseline=5044feb8b2d11d3496605e4711c7e502d8042430
+if [ "$(git rev-parse --is-shallow-repository)" = true ] || ! git cat-file -e "$baseline^{commit}" 2>/dev/null; then
+  echo "verve pre-push: this clone lacks the full history. Run 'git fetch --unshallow' first. Push blocked."; exit 1
+fi
+# Read all ref updates first, so nothing the checks run can consume them from stdin.
+updates=$(cat)
+while IFS= read -r line <&3; do
+  [ -n "$line" ] || continue
+  # "<local ref> <local sha> <remote ref> <remote sha>"; the local ref may contain spaces, so parse from the end.
+  remote_sha=${line##* }; rest=${line% *}; rest=${rest% *}; local_sha=${rest##* }
+  [ "$local_sha" = "$zero" ] && continue   # deleting a branch
+  if [ "$remote_sha" = "$zero" ]; then
+    commits=$(git rev-list --reverse "$local_sha" --not "$baseline")   # results are cached, so this is cheap
+  else
+    commits=$(git rev-list --reverse "$remote_sha..$local_sha" --not "$baseline")
+  fi
+  for c in $commits; do
+    short=$(git log -1 --format='%h %s' "$c")
+    tree=$(git rev-parse "$c^{tree}")
+    parent=$(git rev-parse -q --verify "$c^1^{tree}" || echo "$empty")
+    # Reviewed as the commit's parent had the review, so a change can't weaken its own review.
+    rv=$(mktemp -d)
+    if git cat-file -e "$c^1:scripts/review.sh" 2>/dev/null && git cat-file -e "$c^1:scripts/snapshot.sh" 2>/dev/null; then
+      git archive "$c^1" scripts/review.sh scripts/snapshot.sh | tar -x -C "$rv"
+    else
+      mkdir -p "$rv/scripts" && cp "$root/scripts/review.sh" "$root/scripts/snapshot.sh" "$rv/scripts/"
+    fi
+    if ! bash "$rv/scripts/review.sh" "$c" </dev/null; then rm -rf "$rv"; exit 1; fi
+    rm -rf "$rv"
+    if [ ! -f "$dir/$parent..$tree.pass" ]; then
+      echo "verve pre-push: no passing review record for $short. Push blocked."; exit 1
+    fi
+    if [ ! -f "$dir/$tree.checked" ]; then
+      snap=$(mktemp -d)
+      bash "$root/scripts/snapshot.sh" "$c" "$snap"
+      echo "verve pre-push: checking $short"
+      if ! env -i PATH="$PATH" HOME="$HOME" VERVE_REPO="$root" CARGO_TARGET_DIR="$root/target/gate" bash "$snap/scripts/check.sh" "$snap" </dev/null; then
+        rm -rf "$snap"; echo "verve pre-push: checks failed for $short. Push blocked."; exit 1
+      fi
+      rm -rf "$snap"
+      touch "$dir/$tree.checked"
+    fi
+  done
+done 3<<<"$updates"

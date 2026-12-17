@@ -33,7 +33,10 @@ impl Tools {
 
 pub enum Outcome {
     /// Carcara accepted a complete proof. `cached`: replayed from evidence, no solver run.
-    Proven { cached: bool, proof_bytes: usize },
+    Proven {
+        cached: bool,
+        proof_bytes: usize,
+    },
     /// The solver found a model (variable name -> SMT value).
     Sat(HashMap<String, String>),
     Unknown(String),
@@ -51,7 +54,13 @@ pub fn hash(smt: &str) -> String {
 /// Check a proof against this exact obligation. `Ok(())` only for a plain `valid`.
 fn carcara(t: &Tools, proof: &Path, problem: &Path) -> Result<(), String> {
     let out = Command::new(&t.carcara)
-        .args(["check", "-s", "--check-granularity", "elaborated", "--rare-file"])
+        .args([
+            "check",
+            "-s",
+            "--check-granularity",
+            "elaborated",
+            "--rare-file",
+        ])
         .arg(&t.rare)
         .arg(proof)
         .arg(problem)
@@ -62,8 +71,15 @@ fn carcara(t: &Tools, proof: &Path, problem: &Path) -> Result<(), String> {
         return Ok(());
     }
     let stderr = String::from_utf8_lossy(&out.stderr);
-    let why = stderr.lines().find(|l| l.contains("error")).unwrap_or(stdout.trim());
-    Err(format!("proof checker said `{}`: {}", stdout.trim(), why.trim()))
+    let why = stderr
+        .lines()
+        .find(|l| l.contains("error"))
+        .unwrap_or(stdout.trim());
+    Err(format!(
+        "proof checker said `{}`: {}",
+        stdout.trim(),
+        why.trim()
+    ))
 }
 
 pub fn prove(t: &Tools, smt: &str) -> Outcome {
@@ -79,7 +95,14 @@ pub fn prove(t: &Tools, smt: &str) -> Outcome {
     let mut note = String::new();
     if proof.exists() {
         match carcara(t, &proof, &problem) {
-            Ok(()) => return Outcome::Proven { cached: true, proof_bytes: std::fs::metadata(&proof).map(|m| m.len() as usize).unwrap_or(0) },
+            Ok(()) => {
+                return Outcome::Proven {
+                    cached: true,
+                    proof_bytes: std::fs::metadata(&proof)
+                        .map(|m| m.len() as usize)
+                        .unwrap_or(0),
+                };
+            }
             Err(e) => {
                 note = format!("stored evidence rejected ({e}); ");
                 let _ = std::fs::remove_file(&proof);
@@ -127,7 +150,10 @@ pub fn prove(t: &Tools, smt: &str) -> Outcome {
             match carcara(t, &tmp, &problem) {
                 Ok(()) => {
                     let _ = std::fs::rename(&tmp, &proof);
-                    Outcome::Proven { cached: false, proof_bytes: steps.len() }
+                    Outcome::Proven {
+                        cached: false,
+                        proof_bytes: steps.len(),
+                    }
                 }
                 Err(e) => {
                     let _ = std::fs::remove_file(&tmp);
@@ -141,20 +167,193 @@ pub fn prove(t: &Tools, smt: &str) -> Outcome {
         }
         Some(other) => {
             let err = String::from_utf8_lossy(&out.stderr);
-            Outcome::Unknown(format!("{note}solver said `{other}` {}", err.lines().next().unwrap_or("")))
+            Outcome::Unknown(format!(
+                "{note}solver said `{other}` {}",
+                err.lines().next().unwrap_or("")
+            ))
         }
-        None => Outcome::Unknown(format!("{note}solver gave no answer: {}", String::from_utf8_lossy(&out.stderr).trim())),
+        None => Outcome::Unknown(format!(
+            "{note}solver gave no answer: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )),
     }
+}
+
+/// The constants an SMT problem declares, with their sorts.
+fn declared(smt: &str) -> Vec<(&str, &str)> {
+    smt.lines()
+        .filter_map(|l| l.trim().strip_prefix("(declare-const "))
+        .filter_map(|r| {
+            let mut w = r.split_whitespace();
+            Some((w.next()?, w.next()?.trim_end_matches(')')))
+        })
+        .collect()
+}
+
+/// Keep only the model entries for constants `smt` declares whose value is a plain literal of
+/// the declared sort. A stored model is untrusted; replay and confirmation must read the same values.
+pub fn restrict(model: &HashMap<String, String>, smt: &str) -> HashMap<String, String> {
+    declared(smt)
+        .into_iter()
+        .filter_map(|(n, sort)| {
+            let v = model.get(n)?;
+            let ok = match sort {
+                "Int" => smt_int(v).is_some(),
+                "Bool" => v == "true" || v == "false",
+                _ => false,
+            };
+            ok.then(|| (n.to_string(), v.clone()))
+        })
+        .collect()
+}
+
+/// Does `model` give every constant of `smt` a value, and do those values make every assertion
+/// true? Used only to confirm a disproof the interpreter can't replay (one that rests on a
+/// callee's contract). It evaluates our own small ground SMT fragment itself; no solver is trusted.
+pub fn model_satisfies(smt: &str, model: &HashMap<String, String>) -> bool {
+    let Some(sexps) = parse_sexps(smt) else {
+        return false;
+    };
+    let model = restrict(model, smt);
+    let mut env = HashMap::new();
+    for (name, _) in declared(smt) {
+        let val = match model.get(name).map(String::as_str) {
+            Some("true") => SmtVal::Bool(true),
+            Some("false") => SmtVal::Bool(false),
+            Some(v) => match smt_int(v) {
+                Some(n) => SmtVal::Int(n),
+                None => return false,
+            },
+            None => return false,
+        };
+        env.insert(name.to_string(), val);
+    }
+    sexps.iter().all(|e| match e {
+        Sx::List(xs) if matches!(xs.first(), Some(Sx::Atom(a)) if a == "assert") => {
+            xs.len() == 2 && eval_smt(&xs[1], &env) == Some(SmtVal::Bool(true))
+        }
+        Sx::List(xs) => matches!(xs.first(), Some(Sx::Atom(a))
+            if a == "set-logic" || a == "declare-const" || a == "check-sat"),
+        Sx::Atom(_) => false,
+    })
+}
+
+#[derive(Debug)]
+enum Sx {
+    Atom(String),
+    List(Vec<Sx>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SmtVal {
+    Int(i128),
+    Bool(bool),
+}
+
+fn parse_sexps(text: &str) -> Option<Vec<Sx>> {
+    let spaced = text.replace('(', " ( ").replace(')', " ) ");
+    let mut stack: Vec<Vec<Sx>> = vec![vec![]];
+    for tok in spaced.split_whitespace() {
+        match tok {
+            "(" => stack.push(vec![]),
+            ")" => {
+                let done = stack.pop()?;
+                stack.last_mut()?.push(Sx::List(done));
+            }
+            a => stack.last_mut()?.push(Sx::Atom(a.to_string())),
+        }
+    }
+    if stack.len() == 1 { stack.pop() } else { None }
+}
+
+/// Evaluate a ground term. `None` for anything outside our fragment or out of `i128`.
+fn eval_smt(e: &Sx, env: &HashMap<String, SmtVal>) -> Option<SmtVal> {
+    use SmtVal::{Bool, Int};
+    let (op, args) = match e {
+        Sx::Atom(a) => {
+            return match a.as_str() {
+                "true" => Some(Bool(true)),
+                "false" => Some(Bool(false)),
+                _ => a.parse().ok().map(Int).or_else(|| env.get(a).copied()),
+            };
+        }
+        Sx::List(xs) => match xs.split_first()? {
+            (Sx::Atom(op), args) => (op.as_str(), args),
+            _ => return None,
+        },
+    };
+    // Lazy forms first: an untaken branch or a short-circuited operand is never evaluated
+    // (it may be out of i128 range, like the real code path it guards).
+    let b = |a: &Sx| match eval_smt(a, env)? {
+        Bool(b) => Some(b),
+        Int(_) => None,
+    };
+    match op {
+        "ite" if args.len() == 3 => return eval_smt(&args[if b(&args[0])? { 1 } else { 2 }], env),
+        "and" => {
+            for a in args {
+                if !b(a)? {
+                    return Some(Bool(false));
+                }
+            }
+            return Some(Bool(true));
+        }
+        "or" => {
+            for a in args {
+                if b(a)? {
+                    return Some(Bool(true));
+                }
+            }
+            return Some(Bool(false));
+        }
+        "=>" if args.len() == 2 => return Some(Bool(!b(&args[0])? || b(&args[1])?)),
+        _ => {}
+    }
+    let vals: Vec<SmtVal> = args
+        .iter()
+        .map(|a| eval_smt(a, env))
+        .collect::<Option<_>>()?;
+    let int = |i: usize| match vals.get(i) {
+        Some(Int(n)) => Some(*n),
+        _ => None,
+    };
+    let bools = || {
+        vals.iter()
+            .map(|v| match v {
+                Bool(b) => Some(*b),
+                _ => None,
+            })
+            .collect::<Option<Vec<bool>>>()
+    };
+    Some(match (op, vals.len()) {
+        ("-", 1) => Int(int(0)?.checked_neg()?),
+        ("+", 2) => Int(int(0)?.checked_add(int(1)?)?),
+        ("-", 2) => Int(int(0)?.checked_sub(int(1)?)?),
+        ("*", 2) => Int(int(0)?.checked_mul(int(1)?)?),
+        ("<", 2) => Bool(int(0)? < int(1)?),
+        ("<=", 2) => Bool(int(0)? <= int(1)?),
+        (">", 2) => Bool(int(0)? > int(1)?),
+        (">=", 2) => Bool(int(0)? >= int(1)?),
+        ("=", 2) => Bool(vals[0] == vals[1]),
+        ("not", 1) => Bool(!bools()?[0]),
+        _ => return None,
+    })
 }
 
 /// Parse `(define-fun NAME () SORT VALUE)` lines from a cvc5 model.
 fn parse_model(text: &str) -> HashMap<String, String> {
     let mut m = HashMap::new();
     for line in text.lines() {
-        let Some(rest) = line.trim().strip_prefix("(define-fun ") else { continue };
+        let Some(rest) = line.trim().strip_prefix("(define-fun ") else {
+            continue;
+        };
         let mut parts = rest.splitn(2, " () ");
-        let (Some(name), Some(tail)) = (parts.next(), parts.next()) else { continue };
-        let Some((_sort, value)) = tail.split_once(' ') else { continue };
+        let (Some(name), Some(tail)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let Some((_sort, value)) = tail.split_once(' ') else {
+            continue;
+        };
         let value = value.strip_suffix(')').unwrap_or(value).trim();
         m.insert(name.to_string(), value.to_string());
     }
@@ -163,10 +362,16 @@ fn parse_model(text: &str) -> HashMap<String, String> {
 
 /// SMT value text to an integer: `5`, `(- 5)`.
 pub fn smt_int(v: &str) -> Option<i128> {
+    let nat = |s: &str| {
+        let s = s.trim();
+        (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| s.parse::<i128>().ok())
+            .flatten()
+    };
     let v = v.trim();
     match v.strip_prefix("(- ").and_then(|s| s.strip_suffix(')')) {
-        Some(n) => n.trim().parse::<i128>().ok().map(|n| -n),
-        None => v.parse().ok(),
+        Some(n) => nat(n).map(|n| -n),
+        None => nat(v),
     }
 }
 
@@ -176,8 +381,42 @@ mod tests {
 
     #[test]
     fn model_parsing() {
-        let m = parse_model("sat\n(\n(define-fun v_balance_1 () Int (- 5000))\n(define-fun v_ok_2 () Bool true)\n)\n");
+        let m = parse_model(
+            "sat\n(\n(define-fun v_balance_1 () Int (- 5000))\n(define-fun v_ok_2 () Bool true)\n)\n",
+        );
         assert_eq!(smt_int(&m["v_balance_1"]), Some(-5000));
         assert_eq!(m["v_ok_2"], "true");
+        assert_eq!(
+            smt_int("(- -170141183460469231731687303715884105728)"),
+            None
+        );
+        assert_eq!(smt_int("-5"), None);
+        assert_eq!(smt_int("+5"), None);
+    }
+
+    #[test]
+    fn ground_evaluation() {
+        let smt = "(set-logic QF_LIA)\n(declare-const x Int)\n(declare-const b Bool)\n\
+                   (assert (and (> x 3) (=> b (= (- x) (- 5)))))\n(assert (not (ite b false true)))\n(check-sat)\n";
+        let m = |x: &str, b: &str| HashMap::from([("x".into(), x.into()), ("b".into(), b.into())]);
+        assert!(model_satisfies(smt, &m("5", "true")));
+        assert!(!model_satisfies(smt, &m("6", "true")));
+        assert!(!model_satisfies(smt, &m("(- 5)", "true")));
+        assert!(!model_satisfies(smt, &m("5", "false")));
+        assert!(!model_satisfies(
+            smt,
+            &HashMap::from([("x".into(), "5".into())])
+        ));
+        assert!(!model_satisfies("(assert (foo 1))", &HashMap::new()));
+        // Values must be plain literals of the declared sort.
+        assert!(!model_satisfies(smt, &m("(+ 4 1)", "true")));
+        assert!(!model_satisfies(smt, &m("5", "0")));
+        // Untaken branches aren't evaluated, even when they'd overflow i128.
+        let big = "(declare-const x Int)\n(assert (ite (> x 0) true (> (* 170141183460469231731687303715884105727 2) 0)))\n\
+                   (assert (or (> x 0) (> (* 170141183460469231731687303715884105727 2) 0)))\n(check-sat)\n";
+        assert!(model_satisfies(
+            big,
+            &HashMap::from([("x".into(), "1".into())])
+        ));
     }
 }

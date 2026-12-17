@@ -1,4 +1,4 @@
-# Verve semantics (verve-ir-0)
+# Verve semantics (verve-ir-1)
 
 This is the meaning `verve check`, the interpreter and every backend must agree on. When the meaning changes, `SEMANTICS` in `src/vc.rs` changes too, and every stored proof is rechecked.
 
@@ -12,7 +12,7 @@ This is the meaning `verve check`, the interpreter and every backend must agree 
 
 ## Two kinds of math
 
-- **Code** (function bodies) uses checked `i64`. The result of every `+`, `-`, `*` and unary `-` that runs must fit in `i64`. That's a proof obligation, checked on exactly the path where the operation runs. Code never wraps and never traps at run time, because a program only passes `verve check` after every such obligation is proven.
+- **Code** (function bodies) uses checked `i64`. The result of every `+`, `-`, `*` and unary `-` that runs must fit in `i64`. That's a proof obligation, checked on exactly the path where the operation runs. Operations run in order (operands first) and running stops at the first one that would overflow, so each obligation may assume every earlier operation on its path fit. An operation that can only run after an overflow is unreachable and proven. Code never wraps and never traps at run time, because a program only passes `verve check` after every such obligation is proven.
 - **Contracts** (`requires`, `ensures`) use exact math on unbounded integers. `balance - amount >= -5000` in a contract means the true mathematical difference, even where code would overflow.
 
 ## Evaluation
@@ -41,7 +41,7 @@ This is the meaning `verve check`, the interpreter and every backend must agree 
 | Status | Meaning |
 |---|---|
 | `proven` | An independent checker (Carcara) accepted a complete proof for this exact obligation. |
-| `disproven` | A concrete input breaks the obligation. `replayed: true` means the interpreter reproduced it. `replayed: false` means it only follows from a callee's contract being too weak. |
+| `disproven` | A concrete input breaks the obligation. `replayed: true` means the interpreter reproduced it. `replayed: false` means it only follows from the callees' contracts (one is too weak for this use, or a callee breaks its own): the real code passes on that input, and the solver's full model satisfies the exact obligation. |
 | `unknown` | No answer (timeout, no stored evidence with the solver off, or a counterexample that didn't replay). Never treated as a bug or as a proof. |
 | `unsupported` | The solver or checker can't handle this proof (for example, a rewrite rule missing from the trusted rules file). |
 | `vacuous` | No input satisfies `requires`, so every other claim holds trivially. Treated as a failure. |
@@ -49,4 +49,4 @@ This is the meaning `verve check`, the interpreter and every backend must agree 
 
 ## Evidence
 
-Each obligation is one SMT-LIB problem. Its hash covers the semantics version and the exact problem text. A stored proof is only ever checked against the obligation generated right now, so a proof for anything else fails. Stored counterexample models are always replayed in the interpreter, so they need no trust.
+Each obligation is one SMT-LIB problem. Its hash covers the semantics version and the exact problem text. A stored proof is only ever checked against the obligation generated right now, so a proof for anything else fails. Stored counterexample models are always replayed in the interpreter (and only the constants the obligation declares are read), so they need no trust.

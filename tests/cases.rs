@@ -22,11 +22,25 @@ fn check(file: &Path, evidence: &Path, extra: &[&str]) -> (i32, Value, String) {
         .output()
         .expect("run verve");
     let report = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
-    (out.status.code().unwrap_or(-1), report, String::from_utf8_lossy(&out.stderr).into())
+    (
+        out.status.code().unwrap_or(-1),
+        report,
+        String::from_utf8_lossy(&out.stderr).into(),
+    )
 }
 
 fn statuses(r: &Value) -> Vec<(String, String)> {
-    r["functions"].as_array().unwrap().iter().map(|f| (f["name"].as_str().unwrap().into(), f["status"].as_str().unwrap().into())).collect()
+    r["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["name"].as_str().unwrap().into(),
+                f["status"].as_str().unwrap().into(),
+            )
+        })
+        .collect()
 }
 
 /// Every `disproven` must come with a counterexample the interpreter reproduced,
@@ -34,7 +48,14 @@ fn statuses(r: &Value) -> Vec<(String, String)> {
 fn assert_disproofs_replayed(r: &Value, allow_contract_gaps: bool) {
     for o in r["obligations"].as_array().unwrap() {
         if o["status"] == "disproven" && o["replayed"] != true {
-            assert!(allow_contract_gaps && o["message"].as_str().unwrap_or("").contains("callee contracts"), "unreplayed: {o}");
+            assert!(
+                allow_contract_gaps
+                    && o["message"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("callee contracts"),
+                "unreplayed: {o}"
+            );
         }
     }
 }
@@ -51,16 +72,26 @@ fn cases() {
         let (code, report, stderr) = check(&path, &ev, &[]);
         if let Some(msg) = first.strip_prefix("// expect-error: ") {
             assert_eq!(code, 2, "{}: expected a compile error", path.display());
-            assert!(stderr.contains(msg), "{}: wanted error containing {msg:?}, got {stderr}", path.display());
+            assert!(
+                stderr.contains(msg),
+                "{}: wanted error containing {msg:?}, got {stderr}",
+                path.display()
+            );
         } else if let Some(want) = first.strip_prefix("// expect: ") {
-            let want: Vec<(String, String)> = want.split_whitespace().map(|kv| {
-                let (k, v) = kv.split_once('=').unwrap();
-                (k.to_string(), v.to_string())
-            }).collect();
+            let want: Vec<(String, String)> = want
+                .split_whitespace()
+                .map(|kv| {
+                    let (k, v) = kv.split_once('=').unwrap();
+                    (k.to_string(), v.to_string())
+                })
+                .collect();
             assert_eq!(statuses(&report), want, "{}: {report:#}", path.display());
             assert_disproofs_replayed(&report, true);
         } else {
-            panic!("{}: first line must be `// expect: ...` or `// expect-error: ...`", path.display());
+            panic!(
+                "{}: first line must be `// expect: ...` or `// expect-error: ...`",
+                path.display()
+            );
         }
         n += 1;
     }
@@ -74,22 +105,57 @@ fn examples_all_prove() {
     for entry in std::fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();
         let (code, report, stderr) = check(&path, &ev, &[]);
-        assert_eq!(code, 0, "{} should fully prove: {stderr}{report:#}", path.display());
+        assert_eq!(
+            code,
+            0,
+            "{} should fully prove: {stderr}{report:#}",
+            path.display()
+        );
     }
 }
 
 /// The seven broken withdrawals from the plan must each be caught with a replayed counterexample.
 #[test]
 fn withdraw_mutants_are_caught() {
-    let good = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/withdraw.vv")).unwrap();
+    let good =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/withdraw.vv"))
+            .unwrap();
     let mutants = [
-        ("reject_at_floor", "balance >= amount - 5000", "balance > amount - 5000"),
-        ("always_accept", "if balance >= amount - 5000 {", "if true {"),
-        ("always_reject", "if balance >= amount - 5000 {", "if false {"),
-        ("extra_cent", "(true, balance - amount)", "(true, balance - amount - 1)"),
-        ("change_on_reject", "(false, balance)", "(false, balance - 1)"),
-        ("accept_no_debit", "(true, balance - amount)", "(true, balance)"),
-        ("debit_twice", "(true, balance - amount)", "(true, balance - amount - amount)"),
+        (
+            "reject_at_floor",
+            "balance >= amount - 5000",
+            "balance > amount - 5000",
+        ),
+        (
+            "always_accept",
+            "if balance >= amount - 5000 {",
+            "if true {",
+        ),
+        (
+            "always_reject",
+            "if balance >= amount - 5000 {",
+            "if false {",
+        ),
+        (
+            "extra_cent",
+            "(true, balance - amount)",
+            "(true, balance - amount - 1)",
+        ),
+        (
+            "change_on_reject",
+            "(false, balance)",
+            "(false, balance - 1)",
+        ),
+        (
+            "accept_no_debit",
+            "(true, balance - amount)",
+            "(true, balance)",
+        ),
+        (
+            "debit_twice",
+            "(true, balance - amount)",
+            "(true, balance - amount - amount)",
+        ),
     ];
     let dir = scratch("mutants");
     for (name, from, to) in mutants {
@@ -98,11 +164,21 @@ fn withdraw_mutants_are_caught() {
         std::fs::write(&path, good.replacen(from, to, 1)).unwrap();
         let (code, report, _) = check(&path, &dir.join("ev"), &[]);
         assert_eq!(code, 1, "{name} must fail: {report:#}");
-        assert_eq!(statuses(&report), vec![("withdraw".into(), "disproven".into())], "{name}: {report:#}");
+        assert_eq!(
+            statuses(&report),
+            vec![("withdraw".into(), "disproven".into())],
+            "{name}: {report:#}"
+        );
         assert_disproofs_replayed(&report, false);
     }
     // Control: without the exact-debit rule, "accept without debiting" verifies. So the test can fail.
-    let weak = good.replacen("    ensures result.0 ==> result.1 == balance - amount\n", "", 1).replacen("(true, balance - amount)", "(true, balance)", 1);
+    let weak = good
+        .replacen(
+            "    ensures result.0 ==> result.1 == balance - amount\n",
+            "",
+            1,
+        )
+        .replacen("(true, balance - amount)", "(true, balance)", 1);
     let path = dir.join("control.vv");
     std::fs::write(&path, weak).unwrap();
     let (code, report, _) = check(&path, &dir.join("ev"), &[]);
@@ -119,25 +195,49 @@ fn evidence_replay_and_mismatch() {
 
     let (code, report, _) = check(&file, &ev, &["--no-solver"]);
     assert_eq!(code, 0, "replay without solver: {report:#}");
-    assert!(report["obligations"].as_array().unwrap().iter().all(|o| o["cached"] == true));
+    assert!(
+        report["obligations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|o| o["cached"] == true)
+    );
 
     // Put one obligation's proof in place of another's.
-    let mut proofs: Vec<PathBuf> = std::fs::read_dir(&ev).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "alethe")).collect();
+    let mut proofs: Vec<PathBuf> = std::fs::read_dir(&ev)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "alethe"))
+        .collect();
     proofs.sort();
     assert!(proofs.len() >= 2);
     std::fs::copy(&proofs[0], &proofs[1]).unwrap();
     let (code, report, _) = check(&file, &ev, &["--no-solver"]);
     assert_eq!(code, 1, "a swapped proof must not pass: {report:#}");
-    let rejected = report["obligations"].as_array().unwrap().iter().filter(|o| o["message"].as_str().is_some_and(|m| m.contains("stored evidence rejected"))).count();
+    let rejected = report["obligations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| {
+            o["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("stored evidence rejected"))
+        })
+        .count();
     assert_eq!(rejected, 1, "{report:#}");
 }
 
 /// Every ```verve block in the language card must fully prove (the card is what a fresh model learns from).
 #[test]
 fn card_examples_prove() {
-    let card = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/card.md")).unwrap();
+    let card = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/card.md"))
+        .unwrap();
     let dir = scratch("card");
-    let blocks: Vec<&str> = card.split("```verve\n").skip(1).map(|b| b.split("```").next().unwrap()).collect();
+    let blocks: Vec<&str> = card
+        .split("```verve\n")
+        .skip(1)
+        .map(|b| b.split("```").next().unwrap())
+        .collect();
     assert!(!blocks.is_empty(), "the card has no ```verve examples");
     for (i, b) in blocks.iter().enumerate() {
         let path = dir.join(format!("card{i}.vv"));
@@ -145,4 +245,102 @@ fn card_examples_prove() {
         let (code, report, stderr) = check(&path, &dir.join("ev"), &[]);
         assert_eq!(code, 0, "card example {i} must prove: {stderr}{report:#}");
     }
+}
+
+/// A counterexample must fail exactly where the obligation says; failing earlier doesn't count.
+#[test]
+fn replay_matches_exact_failure() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cases/overflow_nested.vv");
+    let (_, r, _) = check(&file, &scratch("nested"), &[]);
+    let get = |name: &str| {
+        r["obligations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["obligation"] == name)
+            .unwrap_or_else(|| panic!("missing obligation {name}"))
+            .clone()
+    };
+    for f in ["f", "g"] {
+        let inner = get(&format!("{f}.range[0]"));
+        assert!(
+            inner["status"] == "disproven" && inner["replayed"] == true,
+            "{inner}"
+        );
+        let outer = get(&format!("{f}.range[1]"));
+        assert!(
+            outer["status"] == "proven",
+            "outer add only runs if the inner one fit: {outer}"
+        );
+    }
+}
+
+/// A forged or partial model in the evidence store must never turn into a disproof.
+#[test]
+fn forged_models_are_not_disproofs() {
+    let ev = scratch("forged");
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cases/call_result_range.vv");
+    let (code, _, _) = check(&file, &ev, &[]);
+    assert_eq!(code, 0);
+    for e in std::fs::read_dir(&ev).unwrap() {
+        let p = e.unwrap().path();
+        match p.extension().and_then(|x| x.to_str()) {
+            Some("alethe") => std::fs::remove_file(&p).unwrap(),
+            Some("smt2") => std::fs::write(p.with_extension("model"), "sat\n").unwrap(),
+            _ => {}
+        }
+    }
+    let (code, report, _) = check(&file, &ev, &[]);
+    assert_ne!(code, 0, "nothing is proven any more: {report:#}");
+    for o in report["obligations"].as_array().unwrap() {
+        assert!(
+            o["status"] != "disproven",
+            "forged model became a disproof: {o}"
+        );
+    }
+}
+
+/// A stored model that fails earlier than the obligation's own op must not count as a replay.
+#[test]
+fn replay_rejects_wrong_span() {
+    let dir = scratch("span");
+    let file = dir.join("f.vv");
+    std::fs::write(&file, "fn f(x: i64) -> i64 { x + 1 + 1 }\n").unwrap();
+    let ev = dir.join("ev");
+    let (_, r, _) = check(&file, &ev, &[]);
+    let outer = r["obligations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["obligation"] == "f.range[1]")
+        .unwrap()
+        .clone();
+    assert!(
+        outer["status"] == "disproven" && outer["replayed"] == true,
+        "{outer}"
+    );
+    // Swap in x = i64::MAX: the inner `x + 1` overflows first, at a different span.
+    let h = outer["hash"].as_str().unwrap();
+    let smt = std::fs::read_to_string(ev.join(format!("{h}.smt2"))).unwrap();
+    let x = smt
+        .lines()
+        .find_map(|l| l.strip_prefix("(declare-const v_x_"))
+        .and_then(|r| r.split_whitespace().next())
+        .unwrap();
+    std::fs::write(
+        ev.join(format!("{h}.model")),
+        format!("sat\n(\n(define-fun v_x_{x} () Int 9223372036854775807)\n)\n"),
+    )
+    .unwrap();
+    let (_, r, _) = check(&file, &ev, &["--no-solver"]);
+    let outer = r["obligations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["obligation"] == "f.range[1]")
+        .unwrap();
+    assert!(
+        outer["status"] != "disproven" && outer["replayed"] != true,
+        "{outer}"
+    );
 }

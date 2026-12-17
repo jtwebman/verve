@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# The change being committed must be the one pre-commit just checked and reviewed. Then stamp the trailer.
+set -euo pipefail
+dir="$(git rev-parse --absolute-git-dir)/verve-reviews"
+before=$(git rev-parse -q --verify 'HEAD^{tree}' || git hash-object -t tree /dev/null)
+after=$(git write-tree)
+if [ "$(cat "$dir/gated" 2>/dev/null)" != "$before..$after" ] || [ ! -f "$dir/$before..$after.pass" ]; then
+  echo "verve commit-msg: this staged change isn't the one pre-commit checked and reviewed (did the index change?). Commit blocked."
+  exit 1
+fi
+rm -f "$dir/gated"
+# The trailer is a label for people reading history; pre-push doesn't rely on it. Add it only if
+# the message has text besides "#" lines, so an emptied message still aborts the commit.
+body=$(sed '/^# -\{24\} >8 -\{24\}$/,$d' "$1")   # drop the verbose diff below the scissors
+msg=$(grep -v '^#' <<<"$body" | git stripspace || true)
+[ -n "$msg" ] || exit 0
+git interpret-trailers --in-place --no-divider --if-exists replace --trailer "AI-Review: pass by $(cat "$dir/$before..$after.pass")" "$1"

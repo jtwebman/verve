@@ -34,7 +34,10 @@ fn is_lit(e: &Expr) -> bool {
 impl Checker<'_> {
     fn known(&self, t: &Ty, at: usize) -> CResult<()> {
         match t {
-            Ty::Named(n) if !self.types.contains(n) => Err(Error { at, msg: format!("unknown type `{n}`") }),
+            Ty::Named(n) if !self.types.contains(n) => Err(Error {
+                at,
+                msg: format!("unknown type `{n}`"),
+            }),
             Ty::Pair(a, b) => {
                 self.known(a, at)?;
                 self.known(b, at)
@@ -107,21 +110,39 @@ impl Checker<'_> {
                 return Ok(Ty::I64);
             }
             ExprKind::Bool(_) => Ty::Bool,
-            ExprKind::Var(n) => env.get(n.as_str()).cloned().ok_or_else(|| err(at, format!("unknown name `{n}`")))?,
+            ExprKind::Var(n) => env
+                .get(n.as_str())
+                .cloned()
+                .ok_or_else(|| err(at, format!("unknown name `{n}`")))?,
             ExprKind::Result => {
                 if self.mode != Mode::Ensures {
                     return Err(err(at, "`result` can only appear in `ensures`".into()));
                 }
                 self.ret.clone()
             }
-            ExprKind::Hole => return Err(err(at, "can't tell the type of `todo` here; bind it with a typed `let`".into())),
+            ExprKind::Hole => {
+                return Err(err(
+                    at,
+                    "can't tell the type of `todo` here; bind it with a typed `let`".into(),
+                ));
+            }
             ExprKind::Call(name, args) => {
                 if self.mode != Mode::Body {
                     return Err(err(at, "calls aren't allowed in contracts yet".into()));
                 }
-                let (ps, r) = self.sigs.get(name.as_str()).ok_or_else(|| err(at, format!("unknown function `{name}`")))?;
+                let (ps, r) = self
+                    .sigs
+                    .get(name.as_str())
+                    .ok_or_else(|| err(at, format!("unknown function `{name}`")))?;
                 if ps.len() != args.len() {
-                    return Err(err(at, format!("`{name}` takes {} argument(s), got {}", ps.len(), args.len())));
+                    return Err(err(
+                        at,
+                        format!(
+                            "`{name}` takes {} argument(s), got {}",
+                            ps.len(),
+                            args.len()
+                        ),
+                    ));
                 }
                 for (a, p) in args.iter_mut().zip(ps) {
                     self.check(a, p, env)?;
@@ -175,7 +196,13 @@ impl Checker<'_> {
             ExprKind::Field(a, i) => {
                 let i = *i;
                 match self.synth(a, env)? {
-                    Ty::Pair(x, y) => if i == 0 { *x } else { *y },
+                    Ty::Pair(x, y) => {
+                        if i == 0 {
+                            *x
+                        } else {
+                            *y
+                        }
+                    }
                     t => return Err(err(at, format!("`.{i}` needs a pair, found `{t}`"))),
                 }
             }
@@ -196,22 +223,45 @@ pub fn check(p: &mut Program) -> Result<(), Error> {
     let mut sigs = HashMap::new();
     for (i, t) in p.types.iter().enumerate() {
         if p.types[..i].contains(t) {
-            return Err(Error { at: 0, msg: format!("type `{t}` is defined twice") });
+            return Err(Error {
+                at: 0,
+                msg: format!("type `{t}` is defined twice"),
+            });
         }
     }
     for f in &p.funcs {
-        if sigs.insert(f.name.clone(), (f.params.iter().map(|(_, t)| t.clone()).collect(), f.ret.clone())).is_some() {
-            return Err(Error { at: f.lo, msg: format!("function `{}` is defined twice", f.name) });
+        if sigs
+            .insert(
+                f.name.clone(),
+                (
+                    f.params.iter().map(|(_, t)| t.clone()).collect(),
+                    f.ret.clone(),
+                ),
+            )
+            .is_some()
+        {
+            return Err(Error {
+                at: f.lo,
+                msg: format!("function `{}` is defined twice", f.name),
+            });
         }
     }
     let types = p.types.clone();
     for f in &mut p.funcs {
-        let mut c = Checker { types: &types, sigs: sigs.clone(), ret: f.ret.clone(), mode: Mode::Body };
+        let mut c = Checker {
+            types: &types,
+            sigs: sigs.clone(),
+            ret: f.ret.clone(),
+            mode: Mode::Body,
+        };
         let mut env = HashMap::new();
         for (n, t) in &f.params {
             c.known(t, f.lo)?;
             if env.insert(n.clone(), t.clone()).is_some() {
-                return Err(Error { at: f.lo, msg: format!("parameter `{n}` is listed twice") });
+                return Err(Error {
+                    at: f.lo,
+                    msg: format!("parameter `{n}` is listed twice"),
+                });
             }
         }
         c.known(&f.ret, f.lo)?;
@@ -238,14 +288,22 @@ fn no_recursion(p: &Program) -> Result<(), Error> {
             }
         });
     }
-    fn visit(p: &Program, name: &str, stack: &mut Vec<String>, done: &mut Vec<String>) -> Result<(), Error> {
+    fn visit(
+        p: &Program,
+        name: &str,
+        stack: &mut Vec<String>,
+        done: &mut Vec<String>,
+    ) -> Result<(), Error> {
         if done.iter().any(|d| d == name) {
             return Ok(());
         }
         if let Some(i) = stack.iter().position(|s| s == name) {
             let f = p.func(name).unwrap();
             let cycle = stack[i..].join(" -> ");
-            return Err(Error { at: f.lo, msg: format!("recursion isn't allowed: {cycle} -> {name}") });
+            return Err(Error {
+                at: f.lo,
+                msg: format!("recursion isn't allowed: {cycle} -> {name}"),
+            });
         }
         stack.push(name.to_string());
         let mut cs = Vec::new();

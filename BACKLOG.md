@@ -45,7 +45,8 @@ One encoding replays every demo proof in Carcara with no `hole` or unchecked ste
 - [x] Holes (`verve holes`) and `conditional` callers.
 - [x] `docs/semantics.md` and the first language card (`verve learn`), with its examples proven in tests.
 - [x] Tests: 7 withdraw mutants + control, type and recursion errors, overflow, call preconditions, weak callee contracts, vacuity, holes.
-- [ ] CI on GitHub Actions running `cargo test` and `m1/run.sh` (in progress on branch `ci-setup`).
+- [x] Local gate instead of CI (CI is costly): git hooks run fmt, clippy, tests and `m1/run.sh` plus a fresh-context AI review on every commit and push. The GitHub workflow exists but is disabled.
 - [ ] Vacuous `ensures` check: flag implications whose premise can't happen (the plan's `vacuous` for rules, not just `requires`).
 - [ ] `%` and `/`: needs a checkable nonzero-divisor rewrite first (see `rules/README.md`).
 - [ ] Let-bound names in `verve holes` scope lists (today only parameters are listed).
+- [x] Assume each executed op's range in later goals (execution stops at the first overflow). Today an op after one that must overflow (`x + 1 + 1` with `x == i64::MAX`) is `unknown`, not proven unreachable.

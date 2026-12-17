@@ -1,4 +1,4 @@
-# Verve language card (semantics verve-ir-0)
+# Verve language card (semantics verve-ir-1)
 
 Verve programs are written by AI and proven by machine. Every function has a contract. `verve check` proves the code meets it, or shows a concrete input where it fails.
 
@@ -54,6 +54,6 @@ fn withdraw(balance: Cents, amount: Cents) -> (bool, Cents)
 
 ## Checking
 
-- `verve check FILE --json` reports each obligation: `proven` (checked proof), `disproven` (with `inputs` and `actual`, replayed in the interpreter), `unknown`, `unsupported`, `vacuous` (no input meets `requires`), plus `hole`.
+- `verve check FILE --json` reports each obligation: `proven` (checked proof), `disproven` (with `inputs` and `actual`; `replayed: true` means the interpreter reproduced it, `replayed: false` means it holds only through a callee's contract), `unknown`, `unsupported`, `vacuous` (no input meets `requires`), plus `hole`.
 - A function is `conditional` when it is proven but calls code that isn't.
-- To fix a `disproven` result: run the `inputs` through `verve run FILE FUNC ARGS...`, then fix the code. Change a contract only if the human approved that rule change.
+- To fix a replayed `disproven` result: run the `inputs` through `verve run FILE FUNC ARGS...`, then fix the code. For `replayed: false`, strengthen the callee's `ensures` (or fix a callee that breaks it). Change a contract only if the human approved that rule change.

@@ -37,7 +37,11 @@ pub enum Fail {
     /// An executed operation left the i64 range (expression byte span).
     Overflow(usize, usize),
     /// A call broke the callee's `requires` clause `index`.
-    Pre { at: usize, callee: String, index: usize },
+    Pre {
+        at: usize,
+        callee: String,
+        index: usize,
+    },
     /// Execution reached a `todo`.
     Hole(usize),
     /// A contract's math got too big for this interpreter.
@@ -83,7 +87,11 @@ pub fn eval(p: &Program, e: &Expr, env: &Env, mode: Mode) -> Result<Val, Fail> {
             }
             for (i, r) in f.requires.iter().enumerate() {
                 if !boolean(eval(p, r, &callee, Mode::Spec)?) {
-                    return Err(Fail::Pre { at: e.lo, callee: name.clone(), index: i });
+                    return Err(Fail::Pre {
+                        at: e.lo,
+                        callee: name.clone(),
+                        index: i,
+                    });
                 }
             }
             eval(p, &f.body, &callee, Mode::Code)?
@@ -113,9 +121,18 @@ pub fn eval(p: &Program, e: &Expr, env: &Env, mode: Mode) -> Result<Val, Fail> {
                 }
             }
         }
-        ExprKind::Pair(a, b) => Val::Pair(Box::new(eval(p, a, env, mode)?), Box::new(eval(p, b, env, mode)?)),
+        ExprKind::Pair(a, b) => Val::Pair(
+            Box::new(eval(p, a, env, mode)?),
+            Box::new(eval(p, b, env, mode)?),
+        ),
         ExprKind::Field(a, i) => match eval(p, a, env, mode)? {
-            Val::Pair(x, y) => if *i == 0 { *x } else { *y },
+            Val::Pair(x, y) => {
+                if *i == 0 {
+                    *x
+                } else {
+                    *y
+                }
+            }
             _ => unreachable!(),
         },
         ExprKind::If(c, t, f) => {
@@ -139,18 +156,45 @@ pub fn eval(p: &Program, e: &Expr, env: &Env, mode: Mode) -> Result<Val, Fail> {
 /// Run a function on concrete inputs: check `requires`, then execute the body.
 /// Returns `Ok(None)` when the inputs break the function's own `requires`.
 pub fn run(p: &Program, f: &Func, args: &[Val]) -> Result<Option<Val>, Fail> {
-    let env: Env = f.params.iter().map(|(n, _)| n.clone()).zip(args.iter().cloned()).collect();
+    if !requires_hold(p, f, args)? {
+        return Ok(None);
+    }
+    eval(p, &f.body, &params(f, args), Mode::Code).map(Some)
+}
+
+/// Do all of `f`'s `requires` hold for these inputs?
+pub fn requires_hold(p: &Program, f: &Func, args: &[Val]) -> Result<bool, Fail> {
+    let env = params(f, args);
     for r in &f.requires {
         if eval(p, r, &env, Mode::Spec)? != Val::Bool(true) {
-            return Ok(None);
+            return Ok(false);
         }
     }
-    eval(p, &f.body, &env, Mode::Code).map(Some)
+    Ok(true)
+}
+
+fn params(f: &Func, args: &[Val]) -> Env {
+    f.params
+        .iter()
+        .map(|(n, _)| n.clone())
+        .zip(args.iter().cloned())
+        .collect()
 }
 
 /// Evaluate `ensures` clause `i` of `f` for the given inputs and result.
-pub fn ensures_holds(p: &Program, f: &Func, args: &[Val], result: &Val, i: usize) -> Result<bool, Fail> {
-    let mut env: Env = f.params.iter().map(|(n, _)| n.clone()).zip(args.iter().cloned()).collect();
+pub fn ensures_holds(
+    p: &Program,
+    f: &Func,
+    args: &[Val],
+    result: &Val,
+    i: usize,
+) -> Result<bool, Fail> {
+    let mut env: Env = f
+        .params
+        .iter()
+        .map(|(n, _)| n.clone())
+        .zip(args.iter().cloned())
+        .collect();
     env.insert("result".into(), result.clone());
     Ok(eval(p, &f.ensures[i], &env, Mode::Spec)? == Val::Bool(true))
 }

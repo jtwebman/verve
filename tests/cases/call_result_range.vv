@@ -1,0 +1,10 @@
+// expect: zero=proven g=proven caller=proven
+fn zero() -> i64 { 0 }
+
+fn g(x: i64) -> i64
+    ensures result == 0
+{ 0 }
+
+fn caller() -> i64
+    ensures result == 0
+{ g(zero()) }

@@ -5,8 +5,8 @@ mod syntax;
 mod vc;
 
 use interp::{Fail, Val};
-use serde_json::{json, Value};
-use syntax::{line_col, Func, Program, Ty};
+use serde_json::{Value, json};
+use syntax::{Func, Program, Ty, line_col};
 use vc::Kind;
 
 const USAGE: &str = "usage:
@@ -21,9 +21,18 @@ const CARD: &str = include_str!("../docs/card.md");
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let flag = |f: &str| args.iter().any(|a| a == f);
-    let pos: Vec<&str> = args.iter().filter(|a| !a.starts_with("--")).map(String::as_str).collect();
+    let pos: Vec<&str> = args
+        .iter()
+        .filter(|a| !a.starts_with("--"))
+        .map(String::as_str)
+        .collect();
     let code = match pos.as_slice() {
-        ["check", file] => cmd_check(file, flag("--json"), flag("--partial"), !flag("--no-solver")),
+        ["check", file] => cmd_check(
+            file,
+            flag("--json"),
+            flag("--partial"),
+            !flag("--no-solver"),
+        ),
         ["run", file, func, rest @ ..] => cmd_run(file, func, rest),
         ["holes", file] => cmd_holes(file, flag("--json")),
         ["obligations", file, func] => cmd_obligations(file, func),
@@ -56,7 +65,13 @@ fn load(file: &str) -> Result<(String, Program), i32> {
 fn cmd_learn(topic: &str) -> i32 {
     // Topics are the card's `## ` sections, matched by a word in the heading.
     let sections: Vec<&str> = CARD.split("\n## ").skip(1).collect();
-    match sections.iter().find(|s| s.lines().next().unwrap_or("").to_lowercase().contains(&topic.to_lowercase())) {
+    match sections.iter().find(|s| {
+        s.lines()
+            .next()
+            .unwrap_or("")
+            .to_lowercase()
+            .contains(&topic.to_lowercase())
+    }) {
         Some(s) => {
             println!("## {s}");
             0
@@ -120,7 +135,11 @@ fn describe_fail(src: &str, e: &Fail) -> String {
     };
     match e {
         Fail::Overflow(lo, hi) => format!("overflow at {}: `{}`", at(*lo), &src[*lo..*hi]),
-        Fail::Pre { at: lo, callee, index } => format!("call at {} breaks `{callee}` requires[{index}]", at(*lo)),
+        Fail::Pre {
+            at: lo,
+            callee,
+            index,
+        } => format!("call at {} breaks `{callee}` requires[{index}]", at(*lo)),
         Fail::Hole(lo) => format!("reached `todo` at {}", at(*lo)),
         Fail::SpecOverflow(lo) => format!("contract math too large at {}", at(*lo)),
     }
@@ -148,7 +167,11 @@ fn snippet(src: &str, lo: usize, hi: usize) -> String {
 
 fn hole_json(src: &str, h: &vc::Hole, f: &Func) -> Value {
     let (l, c) = line_col(src, h.lo);
-    let ensures: Vec<String> = if h.whole_body { f.ensures.iter().map(|e| snippet(src, e.lo, e.hi)).collect() } else { vec![] };
+    let ensures: Vec<String> = if h.whole_body {
+        f.ensures.iter().map(|e| snippet(src, e.lo, e.hi)).collect()
+    } else {
+        vec![]
+    };
     json!({
         "status": "hole", "function": h.func, "line": l, "col": c, "type": h.ty.to_string(),
         "in_scope": h.in_scope.iter().map(|(n, t)| format!("{n}: {t}")).collect::<Vec<_>>(),
@@ -158,12 +181,29 @@ fn hole_json(src: &str, h: &vc::Hole, f: &Func) -> Value {
 
 fn cmd_holes(file: &str, as_json: bool) -> i32 {
     let Ok((src, p)) = load(file) else { return 2 };
-    let holes: Vec<Value> = p.funcs.iter().flat_map(|f| vc::generate(&p, f).holes.iter().map(|h| hole_json(&src, h, f)).collect::<Vec<_>>()).collect();
+    let holes: Vec<Value> = p
+        .funcs
+        .iter()
+        .flat_map(|f| {
+            vc::generate(&p, f)
+                .holes
+                .iter()
+                .map(|h| hole_json(&src, h, f))
+                .collect::<Vec<_>>()
+        })
+        .collect();
     if as_json {
         println!("{}", serde_json::to_string_pretty(&holes).unwrap());
     } else {
         for h in &holes {
-            println!("{}:{}:{}  {}  todo: {}", file, h["line"], h["col"], h["function"].as_str().unwrap(), h["type"].as_str().unwrap());
+            println!(
+                "{}:{}:{}  {}  todo: {}",
+                file,
+                h["line"],
+                h["col"],
+                h["function"].as_str().unwrap(),
+                h["type"].as_str().unwrap()
+            );
             for e in h["must_satisfy"].as_array().unwrap() {
                 println!("    must satisfy: {}", e.as_str().unwrap());
             }
@@ -176,13 +216,33 @@ fn cmd_holes(file: &str, as_json: bool) -> i32 {
 }
 
 /// Rebuild typed values from a model, in declaration order of the params.
+/// Solver models are untrusted: every integer input must be a real i64.
+fn all_i64(args: &[Val]) -> bool {
+    args.iter().all(|v| match v {
+        Val::Int(n) => (check::I64_MIN..=check::I64_MAX).contains(n),
+        Val::Bool(_) => true,
+        Val::Pair(a, b) => all_i64(&[(**a).clone(), (**b).clone()]),
+    })
+}
+
 fn model_args(f: &Func, model: &std::collections::HashMap<String, String>) -> Vec<Val> {
-    // Param consts are named v_<name>[_0|_1...]_<n>; read them back by prefix and type shape.
+    // Param consts are named v_<name>[.0|.1...]_<n>; read them back by prefix and type shape.
     fn build(ty: &Ty, base: &str, model: &std::collections::HashMap<String, String>) -> Val {
         match ty {
-            Ty::Pair(a, b) => Val::Pair(Box::new(build(a, &format!("{base}_0"), model)), Box::new(build(b, &format!("{base}_1"), model))),
+            Ty::Pair(a, b) => Val::Pair(
+                Box::new(build(a, &format!("{base}.0"), model)),
+                Box::new(build(b, &format!("{base}.1"), model)),
+            ),
             _ => {
-                let raw = model.iter().find(|(k, _)| k.strip_prefix(base).is_some_and(|r| r.strip_prefix('_').is_some_and(|d| d.chars().all(|c| c.is_ascii_digit())))).map(|(_, v)| v.as_str());
+                let raw = model
+                    .iter()
+                    .find(|(k, _)| {
+                        k.strip_prefix(base).is_some_and(|r| {
+                            r.strip_prefix('_')
+                                .is_some_and(|d| d.chars().all(|c| c.is_ascii_digit()))
+                        })
+                    })
+                    .map(|(_, v)| v.as_str());
                 match (ty, raw) {
                     (Ty::Bool, Some(v)) => Val::Bool(v == "true"),
                     (Ty::Bool, None) => Val::Bool(false),
@@ -191,7 +251,10 @@ fn model_args(f: &Func, model: &std::collections::HashMap<String, String>) -> Ve
             }
         }
     }
-    f.params.iter().map(|(n, t)| build(t, &format!("v_{n}"), model)).collect()
+    f.params
+        .iter()
+        .map(|(n, t)| build(t, &format!("v_{n}"), model))
+        .collect()
 }
 
 struct Report {
@@ -201,13 +264,18 @@ struct Report {
 }
 
 fn check_program(src: &str, p: &Program, tools: &prove::Tools) -> Report {
-    let mut r = Report { obligations: vec![], holes: vec![], func_status: vec![] };
+    let mut r = Report {
+        obligations: vec![],
+        holes: vec![],
+        func_status: vec![],
+    };
     let mut callees = Vec::new();
     for f in &p.funcs {
         let vcs = vc::generate(p, f);
         callees.push((f.name.clone(), vcs.callees.clone()));
         if !vcs.holes.is_empty() {
-            r.holes.extend(vcs.holes.iter().map(|h| hole_json(src, h, f)));
+            r.holes
+                .extend(vcs.holes.iter().map(|h| hole_json(src, h, f)));
             r.func_status.push((f.name.clone(), "hole".into()));
             continue;
         }
@@ -237,7 +305,10 @@ fn check_program(src: &str, p: &Program, tools: &prove::Tools) -> Report {
             if r.func_status[mine].1 != "proven" {
                 continue;
             }
-            if cs.iter().any(|c| r.func_status.iter().any(|(n, s)| n == c && s != "proven")) {
+            if cs
+                .iter()
+                .any(|c| r.func_status.iter().any(|(n, s)| n == c && s != "proven"))
+            {
                 r.func_status[mine].1 = "conditional".into();
                 changed = true;
             }
@@ -259,7 +330,14 @@ fn rank(s: &str) -> u8 {
     }
 }
 
-fn obligation(src: &str, p: &Program, f: &Func, o: &vc::Obligation, vcs: &vc::FuncVcs, tools: &prove::Tools) -> Value {
+fn obligation(
+    src: &str,
+    p: &Program,
+    f: &Func,
+    o: &vc::Obligation,
+    vcs: &vc::FuncVcs,
+    tools: &prove::Tools,
+) -> Value {
     let (l, c) = line_col(src, o.lo);
     let mut d = json!({
         "function": o.func, "obligation": o.name, "line": l, "col": c,
@@ -271,47 +349,112 @@ fn obligation(src: &str, p: &Program, f: &Func, o: &vc::Obligation, vcs: &vc::Fu
     match (prove::prove(tools, &o.smt), &o.kind) {
         (prove::Outcome::Proven { .. }, Kind::Vacuity) => {
             set(&mut d, "status", json!("vacuous"));
-            set(&mut d, "message", json!("no input satisfies `requires`, so every other claim is trivially true"));
+            set(
+                &mut d,
+                "message",
+                json!("no input satisfies `requires`, so every other claim is trivially true"),
+            );
         }
         (prove::Outcome::Sat(model), Kind::Vacuity) => {
+            let model = prove::restrict(&model, &o.smt);
             // Confirm the model really meets `requires`, without trusting the solver.
-            let ok = interp::run(p, f, &model_args(f, &model)).map(|r| r.is_some()).unwrap_or(true);
+            let args = model_args(f, &model);
+            let ok = all_i64(&args) && interp::requires_hold(p, f, &args) == Ok(true);
             set(&mut d, "status", json!(if ok { "ok" } else { "unknown" }));
             if !ok {
-                set(&mut d, "message", json!("solver's example input doesn't meet `requires` in the interpreter (possible verifier bug)"));
+                set(
+                    &mut d,
+                    "message",
+                    json!(
+                        "solver's example input doesn't meet `requires` in the interpreter (possible verifier bug)"
+                    ),
+                );
             }
         }
-        (prove::Outcome::Proven { cached, proof_bytes }, _) => {
+        (
+            prove::Outcome::Proven {
+                cached,
+                proof_bytes,
+            },
+            _,
+        ) => {
             set(&mut d, "status", json!("proven"));
             set(&mut d, "cached", json!(cached));
             set(&mut d, "proof_bytes", json!(proof_bytes));
         }
+        (prove::Outcome::Sat(model), _)
+            if !all_i64(&model_args(f, &prove::restrict(&model, &o.smt))) =>
+        {
+            // Never show or run an input that isn't a real i64.
+            set(&mut d, "status", json!("unknown"));
+            set(
+                &mut d,
+                "message",
+                json!("solver's model gives an input outside i64 (possible verifier bug)"),
+            );
+        }
         (prove::Outcome::Sat(model), kind) => {
+            let model = prove::restrict(&model, &o.smt);
             let args = model_args(f, &model);
-            let inputs: serde_json::Map<String, Value> = f.params.iter().zip(&args).map(|((n, _), v)| (n.clone(), v.json())).collect();
+            let inputs: serde_json::Map<String, Value> = f
+                .params
+                .iter()
+                .zip(&args)
+                .map(|((n, _), v)| (n.clone(), v.json()))
+                .collect();
             set(&mut d, "inputs", Value::Object(inputs));
             let ran = interp::run(p, f, &args);
-            let replayed = match (&ran, kind) {
-                (Ok(Some(res)), Kind::Ensures(i)) => {
-                    set(&mut d, "actual", res.json());
-                    interp::ensures_holds(p, f, &args, res, *i) == Ok(false)
-                }
-                (Err(Fail::Overflow(lo, _)), Kind::Range) => *lo == o.lo,
-                (Err(Fail::Pre { at, callee, index }), Kind::CallPre(c, i)) => *at == o.lo && callee == c && index == i,
-                _ => false,
-            };
+            if let Ok(Some(res)) = &ran {
+                set(&mut d, "actual", res.json());
+            }
+            let replayed = all_i64(&args)
+                && match (&ran, kind) {
+                    (Ok(Some(res)), Kind::Ensures(i)) => {
+                        set(&mut d, "actual", res.json());
+                        interp::ensures_holds(p, f, &args, res, *i) == Ok(false)
+                    }
+                    (Err(Fail::Overflow(lo, hi)), Kind::Range) => (*lo, *hi) == (o.lo, o.hi),
+                    (Err(Fail::Pre { at, callee, index }), Kind::CallPre(c, i)) => {
+                        *at == o.lo && callee == c && index == i
+                    }
+                    _ => false,
+                };
             if let Err(e) = &ran {
                 set(&mut d, "actual", json!(describe_fail(src, e)));
             }
             set(&mut d, "replayed", json!(replayed));
             if replayed {
                 set(&mut d, "status", json!("disproven"));
-            } else if !vcs.callees.is_empty() {
+            } else if !vcs.callees.is_empty()
+                && all_i64(&args)
+                && match (&ran, kind) {
+                    (Ok(Some(res)), Kind::Ensures(i)) => {
+                        interp::ensures_holds(p, f, &args, res, *i) == Ok(true)
+                    }
+                    (Ok(Some(_)), _) => true,
+                    _ => false,
+                }
+                && prove::model_satisfies(&o.smt, &model)
+            {
+                // The input meets `requires` and the real code runs fine, so only a callee's
+                // contract (weaker than its code) let the solver find this.
                 set(&mut d, "status", json!("disproven"));
-                set(&mut d, "message", json!("counterexample relies only on callee contracts; their code may behave differently, so strengthen a callee's `ensures` or this function's code"));
+                set(
+                    &mut d,
+                    "message",
+                    json!(
+                        "counterexample holds only through callee contracts: the real code passes on this input, so a callee's `ensures` is too weak for this use, or a callee breaks its own `ensures` (see its status)"
+                    ),
+                );
             } else {
                 set(&mut d, "status", json!("unknown"));
-                set(&mut d, "message", json!("solver counterexample did not replay in the interpreter (possible verifier bug)"));
+                set(
+                    &mut d,
+                    "message",
+                    json!(
+                        "solver counterexample did not replay in the interpreter (possible verifier bug)"
+                    ),
+                );
             }
         }
         (prove::Outcome::Unknown(why), _) => {
@@ -331,12 +474,23 @@ fn cmd_check(file: &str, as_json: bool, partial: bool, solver: bool) -> i32 {
     let tools = prove::Tools::from_env(solver);
     let r = check_program(&src, &p, &tools);
     if as_json {
-        let funcs: Vec<Value> = r.func_status.iter().map(|(n, s)| json!({"name": n, "status": s})).collect();
+        let funcs: Vec<Value> = r
+            .func_status
+            .iter()
+            .map(|(n, s)| json!({"name": n, "status": s}))
+            .collect();
         let out = json!({"file": file, "semantics": vc::SEMANTICS, "functions": funcs, "obligations": r.obligations, "holes": r.holes});
         println!("{}", serde_json::to_string_pretty(&out).unwrap());
     } else {
         for d in &r.obligations {
-            let mut line = format!("{:<11} {}:{}  {}  {}", d["status"].as_str().unwrap(), d["line"], d["col"], d["obligation"].as_str().unwrap(), d["expression"].as_str().unwrap());
+            let mut line = format!(
+                "{:<11} {}:{}  {}  {}",
+                d["status"].as_str().unwrap(),
+                d["line"],
+                d["col"],
+                d["obligation"].as_str().unwrap(),
+                d["expression"].as_str().unwrap()
+            );
             if let Some(i) = d.get("inputs") {
                 line += &format!("\n            inputs {i}");
             }
@@ -349,12 +503,21 @@ fn cmd_check(file: &str, as_json: bool, partial: bool, solver: bool) -> i32 {
             println!("{line}");
         }
         for h in &r.holes {
-            println!("hole        {}:{}  {}  todo: {}", h["line"], h["col"], h["function"].as_str().unwrap(), h["type"].as_str().unwrap());
+            println!(
+                "hole        {}:{}  {}  todo: {}",
+                h["line"],
+                h["col"],
+                h["function"].as_str().unwrap(),
+                h["type"].as_str().unwrap()
+            );
         }
         for (n, s) in &r.func_status {
             println!("fn {n}: {s}");
         }
     }
-    let ok = r.func_status.iter().all(|(_, s)| s == "proven" || (partial && (s == "hole" || s == "conditional")));
+    let ok = r
+        .func_status
+        .iter()
+        .all(|(_, s)| s == "proven" || (partial && (s == "hole" || s == "conditional")));
     if ok { 0 } else { 1 }
 }

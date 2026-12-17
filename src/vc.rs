@@ -4,12 +4,12 @@
 //! i64 range obligation on every operation the code executes, under its path condition.
 //! Calls are modular: the caller proves the callee's `requires` and assumes its `ensures`.
 
-use crate::check::{walk, I64_MAX, I64_MIN};
+use crate::check::{I64_MAX, I64_MIN, walk};
 use crate::syntax::*;
 use std::collections::HashMap;
 
 /// Bumped whenever the meaning of an obligation changes; part of every evidence hash.
-pub const SEMANTICS: &str = "verve-ir-0";
+pub const SEMANTICS: &str = "verve-ir-1";
 
 #[derive(Clone, Debug)]
 enum T {
@@ -58,7 +58,11 @@ pub struct Hole {
 }
 
 fn lit(n: i128) -> String {
-    if n < 0 { format!("(- {})", -n) } else { n.to_string() }
+    if n < 0 {
+        format!("(- {})", -n)
+    } else {
+        n.to_string()
+    }
 }
 
 fn and(xs: &[String]) -> String {
@@ -76,8 +80,12 @@ fn in_range(t: &str) -> String {
 struct Gen<'a> {
     prog: &'a Program,
     decls: Vec<String>,
-    defs: Vec<String>,
-    goals: Vec<(Kind, usize, usize, Vec<String>, String)>, // kind, span, path condition, goal
+    // kind, span, path condition, goal, how many `ran` facts held before it
+    goals: Vec<(Kind, usize, usize, Vec<String>, String, usize)>,
+    /// Facts about what already ran, in evaluation order: `let` and op-result definitions, "this
+    /// op's result was an i64" (under its path condition; running stops at the first overflow),
+    /// and each call's result range and contract. A goal may assume only the facts from before it.
+    ran: Vec<String>,
     holes: Vec<Hole>,
     fresh: usize,
     nonlinear: bool,
@@ -86,7 +94,11 @@ struct Gen<'a> {
 impl Gen<'_> {
     fn declare(&mut self, base: &str, ty: &Ty) -> T {
         match ty {
-            Ty::Pair(a, b) => T::P(Box::new(self.declare(&format!("{base}_0"), a)), Box::new(self.declare(&format!("{base}_1"), b))),
+            Ty::Pair(a, b) => T::P(
+                // `.` can't appear in a Verve name, so `p.0` never collides with a param `p_0`.
+                Box::new(self.declare(&format!("{base}.0"), a)),
+                Box::new(self.declare(&format!("{base}.1"), b)),
+            ),
             _ => {
                 self.fresh += 1;
                 let name = format!("{base}_{}", self.fresh);
@@ -109,13 +121,16 @@ impl Gen<'_> {
                 self.equate(a0, b0);
                 self.equate(a1, b1);
             }
-            _ => self.defs.push(format!("(assert (= {} {}))", a.s(), b.s())),
+            _ => self.ran.push(format!("(= {} {})", a.s(), b.s())),
         }
     }
 
     fn ite(c: &str, a: &T, b: &T) -> T {
         match (a, b) {
-            (T::P(a0, a1), T::P(b0, b1)) => T::P(Box::new(Self::ite(c, a0, b0)), Box::new(Self::ite(c, a1, b1))),
+            (T::P(a0, a1), T::P(b0, b1)) => T::P(
+                Box::new(Self::ite(c, a0, b0)),
+                Box::new(Self::ite(c, a1, b1)),
+            ),
             _ => T::S(format!("(ite {c} {} {})", a.s(), b.s())),
         }
     }
@@ -129,37 +144,61 @@ impl Gen<'_> {
             ExprKind::Result => env["result"].clone(),
             ExprKind::Hole => {
                 let ty = e.ty.clone().unwrap();
-                let in_scope = f.params.iter().cloned().collect();
-                self.holes.push(Hole { func: f.name.clone(), lo: e.lo, ty: ty.clone(), whole_body: std::ptr::eq(e, &f.body), in_scope });
+                let in_scope = f.params.to_vec();
+                self.holes.push(Hole {
+                    func: f.name.clone(),
+                    lo: e.lo,
+                    ty: ty.clone(),
+                    whole_body: std::ptr::eq(e, &f.body),
+                    in_scope,
+                });
                 self.declare("hole", &ty)
             }
             ExprKind::Call(name, args) => {
                 let callee = self.prog.func(name).unwrap();
                 let mut cenv = HashMap::new();
-                for ((pn, _), a) in callee.params.iter().zip(args) {
+                // The callee's contract was proven for i64 inputs only, so it's assumed only for those.
+                let mut reqs = Vec::new();
+                for ((pn, pty), a) in callee.params.iter().zip(args) {
                     let t = self.tr(f, a, env, pc, code);
+                    ranges(&t, pty, &mut reqs);
                     cenv.insert(pn.clone(), t);
                 }
-                let mut reqs = Vec::new();
                 for (i, r) in callee.requires.iter().enumerate() {
                     let t = self.tr(callee, r, &cenv, pc, false).s().to_string();
-                    self.goals.push((Kind::CallPre(name.clone(), i), e.lo, e.hi, pc.to_vec(), t.clone()));
+                    self.goals.push((
+                        Kind::CallPre(name.clone(), i),
+                        e.lo,
+                        e.hi,
+                        pc.to_vec(),
+                        t.clone(),
+                        self.ran.len(),
+                    ));
                     reqs.push(t);
                 }
                 let r = self.declare(&format!("call_{name}"), &callee.ret);
+                // Whatever the callee returns is an i64. Like the contract below, this is an
+                // ordered fact: only goals after the call may use it, so a broken callee
+                // contract can't make an earlier goal look proven.
+                ranges(&r, &callee.ret, &mut self.ran);
                 cenv.insert("result".into(), r.clone());
-                let ens: Vec<String> = callee.ensures.iter().map(|q| self.tr(callee, q, &cenv, pc, false).s().to_string()).collect();
+                let ens: Vec<String> = callee
+                    .ensures
+                    .iter()
+                    .map(|q| self.tr(callee, q, &cenv, pc, false).s().to_string())
+                    .collect();
                 // Assume the callee's contract only where the call runs and its `requires` hold.
                 let mut prem = pc.to_vec();
                 prem.extend(reqs);
-                self.defs.push(format!("(assert (=> {} {}))", and(&prem), and(&ens)));
+                self.ran.push(format!("(=> {} {})", and(&prem), and(&ens)));
                 r
             }
-            ExprKind::Unary(UnOp::Not, a) => T::S(format!("(not {})", self.tr(f, a, env, pc, code).s())),
+            ExprKind::Unary(UnOp::Not, a) => {
+                T::S(format!("(not {})", self.tr(f, a, env, pc, code).s()))
+            }
             ExprKind::Unary(UnOp::Neg, a) => {
                 let t = format!("(- {})", self.tr(f, a, env, pc, code).s());
-                self.range(code, e, pc, &t);
-                T::S(t)
+                T::S(self.op(code, e, pc, t))
             }
             ExprKind::Binary(op, a, b) => {
                 let x = self.tr(f, a, env, pc, code).s().to_string();
@@ -171,9 +210,17 @@ impl Gen<'_> {
                 }
                 let y = self.tr(f, b, env, &pc2, code).s().to_string();
                 let sym = match op {
-                    BinOp::Add => "+", BinOp::Sub => "-", BinOp::Mul => "*",
-                    BinOp::Eq => "=", BinOp::Lt => "<", BinOp::Le => "<=", BinOp::Gt => ">", BinOp::Ge => ">=",
-                    BinOp::And => "and", BinOp::Or => "or", BinOp::Implies => "=>",
+                    BinOp::Add => "+",
+                    BinOp::Sub => "-",
+                    BinOp::Mul => "*",
+                    BinOp::Eq => "=",
+                    BinOp::Lt => "<",
+                    BinOp::Le => "<=",
+                    BinOp::Gt => ">",
+                    BinOp::Ge => ">=",
+                    BinOp::And => "and",
+                    BinOp::Or => "or",
+                    BinOp::Implies => "=>",
                     BinOp::Ne => return T::S(format!("(not (= {x} {y}))")),
                 };
                 let t = format!("({sym} {x} {y})");
@@ -181,13 +228,22 @@ impl Gen<'_> {
                     if *op == BinOp::Mul && !is_const(&x) && !is_const(&y) {
                         self.nonlinear = true;
                     }
-                    self.range(code, e, pc, &t);
+                    return T::S(self.op(code, e, pc, t));
                 }
                 T::S(t)
             }
-            ExprKind::Pair(a, b) => T::P(Box::new(self.tr(f, a, env, pc, code)), Box::new(self.tr(f, b, env, pc, code))),
+            ExprKind::Pair(a, b) => T::P(
+                Box::new(self.tr(f, a, env, pc, code)),
+                Box::new(self.tr(f, b, env, pc, code)),
+            ),
             ExprKind::Field(a, i) => match self.tr(f, a, env, pc, code) {
-                T::P(x, y) => if *i == 0 { *x } else { *y },
+                T::P(x, y) => {
+                    if *i == 0 {
+                        *x
+                    } else {
+                        *y
+                    }
+                }
                 T::S(_) => unreachable!(),
             },
             ExprKind::If(c, t, e2) => {
@@ -212,15 +268,50 @@ impl Gen<'_> {
         }
     }
 
-    fn range(&mut self, code: bool, e: &Expr, pc: &[String], t: &str) {
-        if code {
-            self.goals.push((Kind::Range, e.lo, e.hi, pc.to_vec(), in_range(t)));
+    /// An arithmetic result. In code it gets its own constant (so facts and later terms stay
+    /// small, not cubic in chained arithmetic) and a range goal under `pc`.
+    fn op(&mut self, code: bool, e: &Expr, pc: &[String], t: String) -> String {
+        if !code {
+            return t;
         }
+        let v = self.declare("op", &Ty::I64).s().to_string();
+        // Defined only where it runs, so a dead branch can't force a huge value into models.
+        self.ran.push(if pc.is_empty() {
+            format!("(= {v} {t})")
+        } else {
+            format!("(=> {} (= {v} {t}))", and(pc))
+        });
+        self.range(e, pc, &v);
+        v
+    }
+
+    fn range(&mut self, e: &Expr, pc: &[String], t: &str) {
+        let r = in_range(t);
+        let n = self.ran.len();
+        self.goals
+            .push((Kind::Range, e.lo, e.hi, pc.to_vec(), r.clone(), n));
+        self.ran.push(if pc.is_empty() {
+            r
+        } else {
+            format!("(=> {} {r})", and(pc))
+        });
     }
 }
 
 fn is_const(s: &str) -> bool {
     s.parse::<i128>().is_ok() || (s.starts_with("(- ") && s[3..s.len() - 1].parse::<i128>().is_ok())
+}
+
+/// "Is an i64" for every integer inside a value of type `ty` (including pair components).
+fn ranges(v: &T, ty: &Ty, out: &mut Vec<String>) {
+    match (v, ty) {
+        (T::P(a, b), Ty::Pair(ta, tb)) => {
+            ranges(a, ta, out);
+            ranges(b, tb, out);
+        }
+        (T::S(s), ty) if ty.is_int() => out.push(in_range(s)),
+        _ => {}
+    }
 }
 
 pub struct FuncVcs {
@@ -230,39 +321,63 @@ pub struct FuncVcs {
 }
 
 pub fn generate(p: &Program, f: &Func) -> FuncVcs {
-    let mut g = Gen { prog: p, decls: vec![], defs: vec![], goals: vec![], holes: vec![], fresh: 0, nonlinear: false };
+    let mut g = Gen {
+        prog: p,
+        decls: vec![],
+        goals: vec![],
+        ran: vec![],
+        holes: vec![],
+        fresh: 0,
+        nonlinear: false,
+    };
     let mut env = HashMap::new();
     let mut header = Vec::new();
     for (n, ty) in &f.params {
         let v = g.declare(&format!("v_{n}"), ty);
-        if ty.is_int() {
-            header.push(format!("(assert {})", in_range(v.s())));
-        }
+        let mut rs = vec![];
+        ranges(&v, ty, &mut rs);
+        header.extend(rs.iter().map(|r| format!("(assert {r})")));
         env.insert(n.clone(), v);
     }
-    let reqs: Vec<String> = f.requires.iter().map(|r| g.tr(f, r, &env, &[], false).s().to_string()).collect();
+    let reqs: Vec<String> = f
+        .requires
+        .iter()
+        .map(|r| g.tr(f, r, &env, &[], false).s().to_string())
+        .collect();
     header.extend(reqs.iter().map(|r| format!("(assert {r})")));
+    let req_facts = g.ran.len(); // `let`s inside `requires`; the vacuity query needs them
 
     let body = g.tr(f, &f.body, &env, &[], true);
     env.insert("result".into(), body);
     for (i, q) in f.ensures.iter().enumerate() {
         let t = g.tr(f, q, &env, &[], false).s().to_string();
-        g.goals.push((Kind::Ensures(i), q.lo, q.hi, vec![], t));
+        // `ensures` is about normal returns, so every op the body ran stayed in range.
+        g.goals
+            .push((Kind::Ensures(i), q.lo, q.hi, vec![], t, usize::MAX));
     }
 
     let logic = if g.nonlinear { "QF_NIA" } else { "QF_LIA" };
-    let pre = format!("(set-logic {logic})\n{}\n{}\n", g.decls.join("\n"), header.join("\n"));
-    let defs = g.defs.join("\n");
+    let pre = format!(
+        "(set-logic {logic})\n{}\n{}\n",
+        g.decls.join("\n"),
+        header.join("\n")
+    );
     let mut obligations = vec![Obligation {
         func: f.name.clone(),
         name: format!("{}.requires", f.name),
         kind: Kind::Vacuity,
         lo: f.lo,
         hi: f.lo,
-        smt: format!("{pre}(check-sat)\n"),
+        smt: format!(
+            "{pre}{}(check-sat)\n",
+            g.ran[..req_facts]
+                .iter()
+                .map(|r| format!("(assert {r})\n"))
+                .collect::<String>()
+        ),
     }];
     let mut ranges = 0;
-    for (kind, lo, hi, pc, goal) in g.goals {
+    for (kind, lo, hi, pc, goal, ran) in g.goals {
         let name = match &kind {
             Kind::Ensures(i) => format!("{}.ensures[{i}]", f.name),
             Kind::Range => {
@@ -272,17 +387,36 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
             Kind::CallPre(c, i) => format!("{}.call({c}).requires[{i}]", f.name),
             Kind::Vacuity => unreachable!(),
         };
-        let claim = if pc.is_empty() { goal } else { format!("(=> {} {goal})", and(&pc)) };
-        let smt = format!("{pre}{defs}\n(assert (not {claim}))\n(check-sat)\n");
-        obligations.push(Obligation { func: f.name.clone(), name, kind, lo, hi, smt });
+        let claim = if pc.is_empty() {
+            goal
+        } else {
+            format!("(=> {} {goal})", and(&pc))
+        };
+        let earlier: String = g.ran[..ran.min(g.ran.len())]
+            .iter()
+            .map(|r| format!("(assert {r})\n"))
+            .collect();
+        let smt = format!("{pre}{earlier}(assert (not {claim}))\n(check-sat)\n");
+        obligations.push(Obligation {
+            func: f.name.clone(),
+            name,
+            kind,
+            lo,
+            hi,
+            smt,
+        });
     }
     let mut callees = Vec::new();
     walk(&f.body, &mut |e| {
-        if let ExprKind::Call(n, _) = &e.kind {
-            if !callees.contains(n) {
-                callees.push(n.clone());
-            }
+        if let ExprKind::Call(n, _) = &e.kind
+            && !callees.contains(n)
+        {
+            callees.push(n.clone());
         }
     });
-    FuncVcs { obligations, holes: g.holes, callees }
+    FuncVcs {
+        obligations,
+        holes: g.holes,
+        callees,
+    }
 }

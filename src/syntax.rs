@@ -28,10 +28,26 @@ impl fmt::Display for Ty {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum BinOp { Add, Sub, Mul, Eq, Ne, Lt, Le, Gt, Ge, And, Or, Implies }
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+    Implies,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum UnOp { Not, Neg }
+pub enum UnOp {
+    Not,
+    Neg,
+}
 
 #[derive(Clone, Debug)]
 pub enum ExprKind {
@@ -145,7 +161,10 @@ fn lex(src: &str) -> Result<Vec<(Tok, usize, usize)>, Error> {
                 i += 1;
             }
             let digits: String = src[s..i].chars().filter(|c| *c != '_').collect();
-            let n = digits.parse::<i128>().map_err(|_| Error { at: s, msg: "number too large".into() })?;
+            let n = digits.parse::<i128>().map_err(|_| Error {
+                at: s,
+                msg: "number too large".into(),
+            })?;
             out.push((Tok::Int(n), s, i));
             continue;
         }
@@ -161,7 +180,10 @@ fn lex(src: &str) -> Result<Vec<(Tok, usize, usize)>, Error> {
                 continue 'outer;
             }
         }
-        return Err(Error { at: i, msg: format!("unexpected character `{}`", c as char) });
+        return Err(Error {
+            at: i,
+            msg: format!("unexpected character `{}`", c as char),
+        });
     }
     out.push((Tok::Eof, src.len(), src.len()));
     Ok(out)
@@ -199,7 +221,8 @@ impl Parser {
         t
     }
     fn is(&self, p: &str) -> bool {
-        matches!(self.peek(), Tok::Punct(q) if *q == p) || matches!(self.peek(), Tok::Ident(s) if s == p)
+        matches!(self.peek(), Tok::Punct(q) if *q == p)
+            || matches!(self.peek(), Tok::Ident(s) if s == p)
     }
     fn eat(&mut self, p: &str) -> bool {
         if self.is(p) {
@@ -223,7 +246,10 @@ impl Parser {
             Tok::Punct(p) => format!("`{p}`"),
             Tok::Eof => "end of file".into(),
         };
-        Error { at: self.at(), msg: format!("{msg}, found {found}") }
+        Error {
+            at: self.at(),
+            msg: format!("{msg}, found {found}"),
+        }
     }
     fn ident(&mut self) -> PResult<String> {
         match self.peek().clone() {
@@ -281,7 +307,15 @@ impl Parser {
             }
         }
         let body = self.block()?;
-        Ok(Func { name, params, ret, requires, ensures, body, lo })
+        Ok(Func {
+            name,
+            params,
+            ret,
+            requires,
+            ensures,
+            body,
+            lo,
+        })
     }
 
     fn ty(&mut self) -> PResult<Ty> {
@@ -332,7 +366,14 @@ impl Parser {
             &[("==>", BinOp::Implies)],
             &[("||", BinOp::Or)],
             &[("&&", BinOp::And)],
-            &[("==", BinOp::Eq), ("!=", BinOp::Ne), ("<=", BinOp::Le), (">=", BinOp::Ge), ("<", BinOp::Lt), (">", BinOp::Gt)],
+            &[
+                ("==", BinOp::Eq),
+                ("!=", BinOp::Ne),
+                ("<=", BinOp::Le),
+                (">=", BinOp::Ge),
+                ("<", BinOp::Lt),
+                (">", BinOp::Gt),
+            ],
             &[("+", BinOp::Add), ("-", BinOp::Sub)],
         ];
         if level == LEVELS.len() {
@@ -341,10 +382,20 @@ impl Parser {
         let lo = self.at();
         let mut lhs = self.binary(level + 1)?;
         loop {
-            let Some(&(_, op)) = LEVELS[level].iter().find(|(p, _)| self.is(p)) else { return Ok(lhs) };
+            let Some(&(_, op)) = LEVELS[level].iter().find(|(p, _)| self.is(p)) else {
+                return Ok(lhs);
+            };
             self.bump();
-            let rhs = if op == BinOp::Implies { self.binary(level)? } else { self.binary(level + 1)? };
-            lhs = mk(ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), lo, self.prev_end());
+            let rhs = if op == BinOp::Implies {
+                self.binary(level)?
+            } else {
+                self.binary(level + 1)?
+            };
+            lhs = mk(
+                ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)),
+                lo,
+                self.prev_end(),
+            );
             if level == 3 && LEVELS[3].iter().any(|(p, _)| self.is(p)) {
                 return Err(self.err("comparisons can't be chained; use `&&`"));
             }
@@ -359,7 +410,11 @@ impl Parser {
         let mut lhs = self.unary()?;
         while self.eat("*") {
             let rhs = self.unary()?;
-            lhs = mk(ExprKind::Binary(BinOp::Mul, Box::new(lhs), Box::new(rhs)), lo, self.prev_end());
+            lhs = mk(
+                ExprKind::Binary(BinOp::Mul, Box::new(lhs), Box::new(rhs)),
+                lo,
+                self.prev_end(),
+            );
         }
         Ok(lhs)
     }
@@ -368,14 +423,22 @@ impl Parser {
         let lo = self.at();
         if self.eat("!") {
             let e = self.unary()?;
-            return Ok(mk(ExprKind::Unary(UnOp::Not, Box::new(e)), lo, self.prev_end()));
+            return Ok(mk(
+                ExprKind::Unary(UnOp::Not, Box::new(e)),
+                lo,
+                self.prev_end(),
+            ));
         }
         if self.eat("-") {
             let e = self.unary()?;
             if let ExprKind::Int(n) = e.kind {
                 return Ok(mk(ExprKind::Int(-n), lo, self.prev_end()));
             }
-            return Ok(mk(ExprKind::Unary(UnOp::Neg, Box::new(e)), lo, self.prev_end()));
+            return Ok(mk(
+                ExprKind::Unary(UnOp::Neg, Box::new(e)),
+                lo,
+                self.prev_end(),
+            ));
         }
         self.postfix()
     }
@@ -385,8 +448,15 @@ impl Parser {
         let mut e = self.primary()?;
         while self.eat(".") {
             match self.bump() {
-                Tok::Int(n @ (0 | 1)) => e = mk(ExprKind::Field(Box::new(e), n as u8), lo, self.prev_end()),
-                _ => return Err(Error { at: self.prev_end(), msg: "expected `.0` or `.1`".into() }),
+                Tok::Int(n @ (0 | 1)) => {
+                    e = mk(ExprKind::Field(Box::new(e), n as u8), lo, self.prev_end())
+                }
+                _ => {
+                    return Err(Error {
+                        at: self.prev_end(),
+                        msg: "expected `.0` or `.1`".into(),
+                    });
+                }
             }
         }
         Ok(e)
@@ -416,7 +486,11 @@ impl Parser {
                 let c = self.expr()?;
                 let t = self.block()?;
                 self.expect("else")?;
-                let f = if self.is("if") { self.primary()? } else { self.block()? };
+                let f = if self.is("if") {
+                    self.primary()?
+                } else {
+                    self.block()?
+                };
                 ExprKind::If(Box::new(c), Box::new(t), Box::new(f))
             }
             Tok::Punct("{") => return self.block(),
@@ -429,7 +503,11 @@ impl Parser {
                     ExprKind::Pair(Box::new(a), Box::new(b))
                 } else {
                     self.expect(")")?;
-                    return Ok(Expr { lo, hi: self.prev_end(), ..a });
+                    return Ok(Expr {
+                        lo,
+                        hi: self.prev_end(),
+                        ..a
+                    });
                 }
             }
             Tok::Ident(_) => {
@@ -455,10 +533,18 @@ impl Parser {
 }
 
 fn mk(kind: ExprKind, lo: usize, hi: usize) -> Expr {
-    Expr { kind, lo, hi, ty: None }
+    Expr {
+        kind,
+        lo,
+        hi,
+        ty: None,
+    }
 }
 
 pub fn parse(src: &str) -> Result<Program, Error> {
-    let mut p = Parser { toks: lex(src)?, pos: 0 };
+    let mut p = Parser {
+        toks: lex(src)?,
+        pos: 0,
+    };
     p.program()
 }

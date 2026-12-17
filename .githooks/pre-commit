@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Every commit: freeze the staged tree once, run format, lint and tests on exactly that tree,
+# then a fresh-context AI review of the same tree. commit-msg refuses if the index moved since.
+set -euo pipefail
+export GIT_NO_REPLACE_OBJECTS=1
+root=$(git rev-parse --show-toplevel)
+# Git runs the hooks from the working tree, so they must be exactly what's staged (and so reviewed).
+if ! git -C "$root" diff --quiet -- .githooks scripts/check.sh scripts/review.sh scripts/snapshot.sh scripts/agent-guard.py; then
+  echo "verve pre-commit: the gate files have unstaged edits. Stage them (so they're reviewed) or undo them. Commit blocked."; exit 1
+fi
+dir="$(git rev-parse --absolute-git-dir)/verve-reviews"
+mkdir -p "$dir"
+rm -f "$dir/gated"
+before=$(git rev-parse -q --verify 'HEAD^{tree}' || git hash-object -t tree /dev/null)
+tree=$(git write-tree)
+snap=$(mktemp -d)
+trap 'rm -rf "$snap"' EXIT
+bash "$root/scripts/snapshot.sh" "$tree" "$snap"
+# Review first, so code that runs during the checks can't affect its own review.
+# The review runs as the parent commit had it, so a change can't weaken its own review.
+rv=$(mktemp -d)
+trap 'rm -rf "$snap" "$rv"' EXIT
+if git cat-file -e HEAD:scripts/review.sh 2>/dev/null && git cat-file -e HEAD:scripts/snapshot.sh 2>/dev/null; then
+  git archive HEAD scripts/review.sh scripts/snapshot.sh | tar -x -C "$rv"
+else
+  mkdir -p "$rv/scripts" && cp "$root/scripts/review.sh" "$root/scripts/snapshot.sh" "$rv/scripts/"
+fi
+bash "$rv/scripts/review.sh" "$tree"
+echo "verve pre-commit: checking staged tree ${tree:0:12}"
+# A separate target dir, so the gate never replaces the working tree's own build.
+env -i PATH="$PATH" HOME="$HOME" VERVE_REPO="$root" CARGO_TARGET_DIR="$root/target/gate" bash "$snap/scripts/check.sh" "$snap"
+touch "$dir/$tree.checked"   # pre-push won't rerun the checks for this exact tree
+echo "$before..$tree" >"$dir/gated"   # this exact change passed the checks and the review
