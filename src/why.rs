@@ -111,6 +111,109 @@ pub fn cmd_why(file: &str, name: &str, as_json: bool) -> i32 {
     0
 }
 
+/// `verve impact FILE FUNC CLAUSE`: which proofs, anywhere in the program, need one clause.
+/// An `ensures` clause is a fact in callers' proofs (and in FUNC's own later contract
+/// divisors); a `requires` clause in FUNC's own proofs and in callers' later proofs (a call
+/// met it). The divisors inside the clause go with it. Each proven obligation that has the
+/// clause as a fact is proven again without it: a checked proof means it doesn't need it, a
+/// model our evaluator confirms means it does, anything else is unsettled.
+pub fn cmd_impact(file: &str, func: &str, clause: &str, as_json: bool) -> i32 {
+    let Ok((src, p)) = load(file) else {
+        return 2;
+    };
+    let Some(id) = p.funcs.iter().position(|f| f.name == func) else {
+        eprintln!("no function `{func}`");
+        return 2;
+    };
+    let g = &p.funcs[id];
+    let req = (0..g.requires.len()).find(|&i| g.requires_name(i) == clause);
+    let ens = (0..g.ensures.len()).find(|&i| g.ensures_name(i) == clause);
+    let (e, is_req, i) = match (req, ens) {
+        (Some(i), _) => (&g.requires[i], true, i),
+        (_, Some(i)) => (&g.ensures[i], false, i),
+        _ => {
+            eprintln!(
+                "`{func}` has no clause `{clause}` (names look like `requires[0]` or `ensures.label`)"
+            );
+            return 2;
+        }
+    };
+    let hit = |owner: &str, w: &Why| {
+        // The clause itself, the divisors in it, and (for `requires`) callers' facts that a
+        // call met it.
+        if is_req {
+            matches!(w, Why::CallPre(c, j, _) if *c == id && *j == i)
+                || (owner == func
+                    && (*w == Why::Requires(i) || *w == Why::ContractDivisor(false, i)))
+        } else {
+            matches!(w, Why::CallEnsures(c, j, _) if *c == id && *j == i)
+                || (owner == func && (*w == Why::Ensures(i) || *w == Why::ContractDivisor(true, i)))
+        }
+    };
+    let tools = prove::Tools::from_env(true);
+    let (mut needed, mut not_needed, mut unsettled, mut not_proven) =
+        (vec![], vec![], vec![], vec![]);
+    for f in &p.funcs {
+        for o in vc::generate(&p, f).obligations {
+            if matches!(o.kind, Kind::Vacuity | Kind::Premise(_)) {
+                continue;
+            }
+            let mut drop: Vec<Why> = vec![];
+            for w in &o.why {
+                if hit(&f.name, w) && !drop.contains(w) {
+                    drop.push(*w);
+                }
+            }
+            if drop.is_empty() {
+                continue;
+            }
+            if !matches!(prove::prove(&tools, &o.smt), prove::Outcome::Proven { .. }) {
+                not_proven.push(o.name);
+                continue;
+            }
+            let reduced = without(&o.smt, &o.why, &drop);
+            match prove::prove(&tools, &reduced) {
+                prove::Outcome::Proven { .. } => not_needed.push(o.name),
+                prove::Outcome::Sat(m)
+                    if prove::model_satisfies(&reduced, &prove::restrict(&m, &reduced)) =>
+                {
+                    needed.push(o.name)
+                }
+                _ => unsettled.push(o.name),
+            }
+        }
+    }
+    let text = &src[e.lo..e.hi];
+    if as_json {
+        let out = json!({
+            "function": func, "clause": clause, "text": text,
+            "needed_by": needed, "not_needed_by": not_needed,
+            "unsettled": unsettled, "not_proven_now": not_proven,
+        });
+        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        return 0;
+    }
+    if needed.is_empty() && not_needed.is_empty() && unsettled.is_empty() && not_proven.is_empty() {
+        println!("No proof uses {func} {clause} `{text}`.");
+        return 0;
+    }
+    println!("Proofs that use {func} {clause} `{text}`:");
+    for (label, names) in [
+        ("needs it (without it: confirmed counterexample)", &needed),
+        ("doesn't need it (checked proof without it)", &not_needed),
+        ("unsettled (no confirmed answer without it)", &unsettled),
+        ("not proven now", &not_proven),
+    ] {
+        if !names.is_empty() {
+            println!("  {label}:");
+            for n in names {
+                println!("    {n}");
+            }
+        }
+    }
+    0
+}
+
 /// `smt` without the facts whose tag is in `drop`. Every `assert` but the last (the claim) has
 /// a tag in `tags`, in order.
 fn without(smt: &str, tags: &[Why], drop: &[Why]) -> String {
@@ -203,10 +306,17 @@ fn describe(src: &str, p: &Program, f: &Func, w: &Why) -> (&'static str, String,
             "earlier divisors".into(),
             "earlier divisors in the body were nonzero (each is its own obligation)".into(),
         ),
-        Why::ContractDivisor => (
+        Why::ContractDivisor(ens, i) => (
             "contract_divisor",
-            "earlier contract divisors".into(),
-            "earlier divisors in the contract were nonzero (each is its own obligation)".into(),
+            format!(
+                "earlier divisors in {}",
+                if *ens {
+                    f.ensures_name(*i)
+                } else {
+                    f.requires_name(*i)
+                }
+            ),
+            "were nonzero (each is its own obligation)".into(),
         ),
         Why::CallPre(c, i, nth) => (
             "call_requires",

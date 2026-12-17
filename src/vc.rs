@@ -58,8 +58,9 @@ pub enum Why {
     Arith,
     /// An earlier divisor in the body was nonzero (each has its own obligation).
     Divisor,
-    /// An earlier divisor in the function's own contract was nonzero (its own obligation).
-    ContractDivisor,
+    /// An earlier divisor in the function's own contract was nonzero (its own obligation):
+    /// (in `ensures`, clause).
+    ContractDivisor(bool, usize),
     /// Call `nth` to the callee met its `requires` clause i (its own obligation):
     /// (callee, clause, nth).
     CallPre(usize, usize, usize),
@@ -147,6 +148,8 @@ struct Gen<'a> {
     /// `/` and `%` then get a nonzero-divisor goal. `None` elsewhere (callee contracts,
     /// comparisons): there a zero divisor just leaves the result unknown.
     wd: Option<Vec<(Why, String)>>,
+    /// The own contract clause being translated while `wd` is set: (in `ensures`, clause).
+    wd_clause: (bool, usize),
     /// While translating a clause with `clause`: one `(=> path nonzero)` per divisor met.
     guards: Option<Vec<String>>,
 }
@@ -469,7 +472,8 @@ impl Gen<'_> {
             if let Some(before) = self.wd.as_mut() {
                 // A clause is evaluated in order and stops at a zero divisor, so its later
                 // divisor goals may assume this one wasn't zero (where it was evaluated).
-                before.push((Why::ContractDivisor, guard.clone()));
+                let (ens, i) = self.wd_clause;
+                before.push((Why::ContractDivisor(ens, i), guard.clone()));
             }
             if let Some(guards) = self.guards.as_mut() {
                 guards.push(guard);
@@ -586,6 +590,7 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
         fresh: 0,
         nonlinear: false,
         wd: None,
+        wd_clause: (false, 0),
         guards: None,
     };
     let mut env = HashMap::new();
@@ -605,6 +610,7 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
     let mut req_guards = vec![];
     for (i, r) in f.requires.iter().enumerate() {
         g.wd = Some(before);
+        g.wd_clause = (false, i);
         g.guards = Some(vec![]);
         let t = g.tr(f, r, &env, &[], false).s().to_string();
         before = g.wd.take().unwrap();
@@ -633,6 +639,7 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
     let mut before = vec![];
     for (i, q) in f.ensures.iter().enumerate() {
         g.wd = Some(before);
+        g.wd_clause = (true, i);
         let t = g.tr(f, q, &env, &[], false).s().to_string();
         before = g.wd.take().unwrap();
         before.push((Why::Ensures(i), t.clone()));
@@ -803,6 +810,7 @@ pub fn compare(old_f: &Func, new_p: &Program, new_f: &Func) -> Result<CompareVcs
         fresh: 0,
         nonlinear: false,
         wd: None,
+        wd_clause: (false, 0),
         guards: None,
     };
     let (mut old_env, mut new_env) = (HashMap::new(), HashMap::new());
@@ -899,6 +907,7 @@ pub fn consistency(
         fresh: 0,
         nonlinear: false,
         wd: None,
+        wd_clause: (false, 0),
         guards: None,
     };
     let mut env = HashMap::new();

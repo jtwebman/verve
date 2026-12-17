@@ -1554,3 +1554,71 @@ fn why_names_needed_facts() {
         Some(1)
     );
 }
+
+/// `verve impact`: which proofs need one clause, each answer checked by proving again
+/// without it.
+#[test]
+fn impact_lists_proofs_that_need_a_clause() {
+    let ev = scratch("impact");
+    let impact = |file: &Path, func: &str, clause: &str| {
+        let out = Command::new(BIN)
+            .arg("impact")
+            .arg(file)
+            .args([func, clause, "--json"])
+            .env("VERVE_EVIDENCE", &ev)
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            serde_json::from_slice::<Value>(&out.stdout).unwrap_or(Value::Null),
+        )
+    };
+    let report = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/report/new.vv");
+    let (code, r) = impact(&report, "withdraw", "requires.positive");
+    assert_eq!(code, Some(0));
+    assert_eq!(
+        r["needed_by"],
+        json!(["withdraw.range[0]", "withdraw.range[1]"])
+    );
+    // take_ten can do without either of these two (the other one covers it).
+    let (_, r) = impact(&report, "withdraw", "ensures.reject_unchanged");
+    assert_eq!(r["not_needed_by"], json!(["take_ten.ensures[0]"]), "{r:#}");
+
+    let file = ev.join("imp.vv");
+    std::fs::create_dir_all(&ev).unwrap();
+    std::fs::write(
+        &file,
+        "fn h(x: i64) -> i64\n    requires x >= 0\n    ensures nonneg: result >= 0\n    ensures result <= x\n{ x }\n\
+         fn f(x: i64) -> i64\n    requires x >= 0\n    ensures result >= 0\n{ h(x) }\n\
+         fn g(x: i64) -> i64\n    requires x >= 0\n    ensures result <= x\n{ h(x) }\n",
+    )
+    .unwrap();
+    let (_, r) = impact(&file, "h", "ensures.nonneg");
+    assert_eq!(r["needed_by"], json!(["f.ensures[0]"]), "{r:#}");
+    assert_eq!(r["not_needed_by"], json!(["g.ensures[0]"]), "{r:#}");
+    // A requires clause's divisors go with it, so later divisors that relied on them break.
+    std::fs::write(
+        &file,
+        "fn f(y: i64) -> i64\n    requires 1 / y == 1 / y\n    requires 2 / y == 2 / y\n{ 1 }\n",
+    )
+    .unwrap();
+    let (_, r) = impact(&file, "f", "requires[0]");
+    assert_eq!(
+        r["needed_by"],
+        json!(["f.divisor[1]", "f.divisor[2]"]),
+        "{r:#}"
+    );
+    // A callee's requires clause is also a fact in its callers (the call met it).
+    std::fs::write(
+        &file,
+        "fn h(x: i64) -> i64\n    requires a: x > 5\n    requires b: x - 1 > 4\n{ x }\n\
+         fn f(x: i64) -> i64\n    requires x > 0\n{ h(x) }\n\
+         fn g(x: i64) -> i64\n    requires x > 0\n{ if x > 5 { h(x) } else { 0 } }\n",
+    )
+    .unwrap();
+    let (_, r) = impact(&file, "h", "requires.a");
+    assert_eq!(r["needed_by"], json!(["f.call(h).requires.b"]), "{r:#}");
+    assert_eq!(r["not_needed_by"], json!(["g.call(h).requires.b"]), "{r:#}");
+    assert_eq!(impact(&file, "h", "ensures.nope").0, Some(2));
+    assert_eq!(impact(&file, "nope", "ensures[0]").0, Some(2));
+}
