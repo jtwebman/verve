@@ -1,0 +1,22 @@
+# Verve
+
+> Verve is an experimental programming language for AI-written software. Humans describe behavior in English. The goal is to check that each program satisfies its formal contract using proof certificates that an independent tool can replay.
+
+A proof checks the written contract. It cannot establish that the contract captures the human's intent. The website playground illustrates a withdrawal rule in the browser. It does not run a proof solver.
+
+## Project
+
+- [Verve](https://vervelang.org/): Introduction, interactive examples and research roadmap.
+- [Source repository](https://github.com/jtwebman/verve): Compiler, tests and examples under the MIT license.
+- [Language card](https://raw.githubusercontent.com/jtwebman/verve/main/docs/card.md): Syntax, types, contracts and a worked example.
+- [Language semantics](https://raw.githubusercontent.com/jtwebman/verve/main/docs/semantics.md): Meaning of operations and verification obligations.
+
+## Research
+
+- [Project plan](https://raw.githubusercontent.com/jtwebman/verve/main/plan.md): Goals and milestones, including proposed graph storage and parallel agent drafts.
+- [Proof feasibility results](https://raw.githubusercontent.com/jtwebman/verve/main/m1/RESULTS.md): Comparison of integer encodings, counterexamples and independent proof checking.
+
+## Optional
+
+- [Privacy policy](https://vervelang.org/privacy/)
+- [Terms and conditions](https://vervelang.org/terms/)

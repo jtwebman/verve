@@ -3,11 +3,78 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Verve — Code that carries proof</title>
+    <title>Verve — A programming language for AI with checked proofs</title>
     <meta
       name="description"
-      content="Explore Verve, an experimental programming language where AI writes the code and independent tools check its proofs. Try a rule change and follow the research roadmap."
+      content="Explore how Verve checks AI-written code against formal contracts. Try a rule change, see a counterexample and follow the research roadmap."
     />
+    <link rel="canonical" href="https://vervelang.org/" />
+    <meta
+      name="robots"
+      content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1"
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Verve" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:url" content="https://vervelang.org/" />
+    <meta property="og:title" content="Verve — Code that carries proof" />
+    <meta
+      property="og:description"
+      content="Explore how Verve checks AI-written code against formal contracts. Try a rule change, see a counterexample and follow the research roadmap."
+    />
+    <meta property="og:image" content="https://vervelang.org/verve-card.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Verve — Code that carries proof. An orange knot of glowing threads on a dark background."
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Verve — Code that carries proof" />
+    <meta
+      name="twitter:description"
+      content="Explore how Verve checks AI-written code against formal contracts. Try a rule change, see a counterexample and follow the research roadmap."
+    />
+    <meta name="twitter:image" content="https://vervelang.org/verve-card.png" />
+    <meta
+      name="twitter:image:alt"
+      content="Verve — Code that carries proof. An orange knot of glowing threads on a dark background."
+    />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "@id": "https://vervelang.org/#website",
+            "name": "Verve",
+            "url": "https://vervelang.org/",
+            "inLanguage": "en"
+          },
+          {
+            "@type": "WebPage",
+            "@id": "https://vervelang.org/#webpage",
+            "url": "https://vervelang.org/",
+            "name": "Verve — A programming language for AI with checked proofs",
+            "description": "Explore how Verve checks AI-written code against formal contracts. Try a rule change, see a counterexample and follow the research roadmap.",
+            "isPartOf": {
+              "@id": "https://vervelang.org/#website"
+            },
+            "inLanguage": "en",
+            "image": "https://vervelang.org/verve-card.png",
+            "mainEntity": {
+              "@type": "SoftwareSourceCode",
+              "name": "Verve",
+              "codeRepository": "https://github.com/jtwebman/verve",
+              "license": "https://github.com/jtwebman/verve/blob/main/LICENSE",
+              "programmingLanguage": "Rust",
+              "description": "Experimental compiler and verifier for the Verve programming language."
+            }
+          }
+        ]
+      }
+    </script>
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#0d0e10" />
     <link rel="icon" href="mark.svg" />
@@ -314,7 +381,23 @@
           </div>
           <p class="lede" id="progress"></p>
           <div class="road" id="stages"></div>
-          <noscript><p>Open the full plan for the milestone list.</p></noscript>
+          <noscript>
+            <p class="lede">
+              Read the
+              <a
+                class="link"
+                href="https://github.com/jtwebman/verve/blob/main/m1/RESULTS.md"
+                >proof feasibility results</a
+              >
+              and explore the
+              <a
+                class="link"
+                href="https://github.com/jtwebman/verve/blob/main/docs/card.md"
+                >Verve language card</a
+              >. The full plan covers parallel drafts, compilation, memory and
+              concurrency.
+            </p>
+          </noscript>
         </div>
       </section>
     </main>
