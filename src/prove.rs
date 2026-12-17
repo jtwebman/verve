@@ -109,14 +109,19 @@ pub fn prove(t: &Tools, smt: &str) -> Outcome {
             }
         }
     }
-    // A stored model needs no trust: callers always replay it in the interpreter.
+    // A stored model needs no trust: callers always replay it in the interpreter. One that
+    // leaves a constant out (stored by an older version) is ignored.
     if let Ok(text) = std::fs::read_to_string(&model) {
-        return Outcome::Sat(parse_model(&text));
+        let m = parse_model(&text);
+        if complete(smt, &m) {
+            return Outcome::Sat(m);
+        }
+        let _ = std::fs::remove_file(&model);
     }
     if !t.solver {
         return Outcome::Unknown(format!("{note}no valid evidence and the solver is off"));
     }
-    let first = solve(t, &h, &problem, &proof, &model, &note, &[]);
+    let first = solve(t, smt, &h, &problem, &proof, &model, &note, &[]);
     // cvc5's simplifier sometimes leaves Int terms with fractional coefficients (`(* 1/2 x)`) in
     // a proof, which Carcara rejects as a sort error. Without it, cvc5 often finds a proof that
     // checks. Carcara still judges every proof, so this only ever turns `unsupported` into a
@@ -124,7 +129,7 @@ pub fn prove(t: &Tools, smt: &str) -> Outcome {
     // `--arith-prop=none` helps the same way for some nonlinear goals (cvc5 issue #13214).
     if let Outcome::Unsupported(_) = first {
         for extra in ["--simplification=none", "--arith-prop=none"] {
-            let again = solve(t, &h, &problem, &proof, &model, &note, &[extra]);
+            let again = solve(t, smt, &h, &problem, &proof, &model, &note, &[extra]);
             if let Outcome::Proven { .. } = again {
                 return again;
             }
@@ -156,12 +161,33 @@ pub fn model(t: &Tools, smt: &str) -> Option<HashMap<String, String>> {
     let out = child.wait_with_output().ok()?;
     let _ = writer.join();
     let text = String::from_utf8_lossy(&out.stdout);
-    (text.lines().next().map(str::trim) == Some("sat")).then(|| parse_model(&text))
+    let m = (text.lines().next().map(str::trim) == Some("sat")).then(|| parse_model(&text))?;
+    complete(smt, &m).then_some(m)
+}
+
+/// Does `model` give every constant `smt` declares a whole value of its sort? (An integer of
+/// any size, `n` or `(- n)`, or `true` or `false`: a value cut off mid-print isn't one.)
+fn complete(smt: &str, model: &HashMap<String, String>) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    declared(smt).iter().all(|(n, sort)| {
+        model.get(*n).is_some_and(|v| match *sort {
+            "Bool" => v == "true" || v == "false",
+            _ => {
+                let v = v.trim();
+                digits(v)
+                    || v.strip_prefix("(- ")
+                        .and_then(|r| r.strip_suffix(')'))
+                        .is_some_and(digits)
+            }
+        })
+    })
 }
 
 /// One cvc5 run on `problem` (with `extra` options), its proof checked by Carcara.
+#[allow(clippy::too_many_arguments)]
 fn solve(
     t: &Tools,
+    smt: &str,
     h: &str,
     problem: &Path,
     proof: &Path,
@@ -216,8 +242,16 @@ fn solve(
             }
         }
         Some("sat") => {
+            let m = parse_model(&text);
+            if !complete(smt, &m) {
+                // A model missing a value can't be replayed: reading the gap as 0 would make
+                // a sound result look like a verifier bug.
+                return Outcome::Unknown(format!(
+                    "{note}the solver said `sat` but gave no complete model (often a value too big to print in time)"
+                ));
+            }
             let _ = std::fs::write(model, &text);
-            Outcome::Sat(parse_model(&text))
+            Outcome::Sat(m)
         }
         Some(other) => {
             let err = String::from_utf8_lossy(&out.stderr);
@@ -411,8 +445,11 @@ fn parse_model(text: &str) -> HashMap<String, String> {
         let Some((_sort, value)) = tail.split_once(' ') else {
             continue;
         };
-        let value = value.strip_suffix(')').unwrap_or(value).trim();
-        m.insert(name.to_string(), value.to_string());
+        // An entry cut off before its closing `)` isn't one.
+        let Some(value) = value.strip_suffix(')') else {
+            continue;
+        };
+        m.insert(name.to_string(), value.trim().to_string());
     }
     m
 }
@@ -435,6 +472,28 @@ pub fn smt_int(v: &str) -> Option<i128> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A model must give every declared constant a value: a gap read as 0 would look like a
+    /// counterexample that doesn't replay.
+    #[test]
+    fn incomplete_models_are_refused() {
+        let smt = "(declare-const a Int)\n(declare-const b Int)\n(assert (= a b))\n";
+        let full = parse_model("sat\n(\n(define-fun a () Int 1)\n(define-fun b () Int 1)\n)\n");
+        let part = parse_model("sat\n(\n(define-fun a () Int 1)\n)\n");
+        let cut = parse_model("sat\n(\n(define-fun a () Int 1)\n(define-fun b () Int (-\n");
+        let cut_num = parse_model("sat\n(\n(define-fun a () Int 1)\n(define-fun b () Int 12\n");
+        let cut_neg = parse_model("sat\n(\n(define-fun a () Int 1)\n(define-fun b () Int (- 12)\n");
+        let huge = parse_model(&format!(
+            "sat\n(\n(define-fun a () Int (- {0}))\n(define-fun b () Int {0})\n)\n",
+            "9".repeat(60)
+        ));
+        assert!(complete(smt, &full));
+        assert!(!complete(smt, &part));
+        assert!(!complete(smt, &cut));
+        assert!(!complete(smt, &cut_num));
+        assert!(!complete(smt, &cut_neg));
+        assert!(complete(smt, &huge));
+    }
 
     #[test]
     fn model_parsing() {

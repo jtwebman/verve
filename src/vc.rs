@@ -137,6 +137,9 @@ struct Gen<'a> {
     ran: Vec<String>,
     /// Where each fact in `ran` comes from.
     why: Vec<Why>,
+    /// Names of path conditions (see `when`), by the name of the path before and the last
+    /// condition.
+    paths: HashMap<(String, String), String>,
     holes: Vec<Hole>,
     /// `let`s in scope at the current point, innermost last.
     lets: Vec<(String, Ty)>,
@@ -178,20 +181,55 @@ impl Gen<'_> {
         }
     }
 
-    fn define(&mut self, base: &str, ty: &Ty, value: &T) -> T {
+    /// A fresh constant equal to `value` where `pc` holds: a `let` in a branch that never runs
+    /// can't then force a huge value into a model (as `op` does for code arithmetic). Every
+    /// use of it is on the same path.
+    fn define(&mut self, base: &str, ty: &Ty, value: &T, pc: &[String]) -> T {
         let v = self.declare(base, ty);
-        self.equate(&v, value);
+        self.equate(&v, value, pc);
         v
     }
 
-    fn equate(&mut self, a: &T, b: &T) {
+    fn equate(&mut self, a: &T, b: &T, pc: &[String]) {
         match (a, b) {
             (T::P(a0, a1), T::P(b0, b1)) => {
-                self.equate(a0, b0);
-                self.equate(a1, b1);
+                self.equate(a0, b0, pc);
+                self.equate(a1, b1, pc);
             }
-            _ => self.fact(Why::Def, format!("(= {} {})", a.s(), b.s())),
+            _ => {
+                let eq = format!("(= {} {})", a.s(), b.s());
+                let fact = match self.when(pc) {
+                    None => eq,
+                    Some(w) => format!("(=> {w} {eq})"),
+                };
+                self.fact(Why::Def, fact)
+            }
         }
+    }
+
+    /// The path condition `pc` as one short term, for guarding definitions: each path is named
+    /// once, as the name of the path before it and its last condition, so many definitions on
+    /// one long path don't each copy it. `None` for no condition.
+    fn when(&mut self, pc: &[String]) -> Option<String> {
+        let (last, before) = pc.split_last()?;
+        let before = match self.when(before) {
+            None if !last.contains([' ', '(']) => return Some(last.clone()),
+            None => "true".to_string(),
+            Some(b) => b,
+        };
+        let key = (before, last.clone());
+        if let Some(n) = self.paths.get(&key) {
+            return Some(n.clone());
+        }
+        let n = self.declare("on", &Ty::Bool).s().to_string();
+        let t = if key.0 == "true" {
+            last.clone()
+        } else {
+            format!("(and {} {last})", key.0)
+        };
+        self.fact(Why::Def, format!("(= {n} {t})"));
+        self.paths.insert(key, n.clone());
+        Some(n)
     }
 
     fn ite(c: &str, a: &T, b: &T) -> T {
@@ -368,7 +406,7 @@ impl Gen<'_> {
                 let outer = self.lets.len();
                 for l in lets {
                     let v = self.tr(f, &l.value, &env, pc, code);
-                    let v = self.define(&format!("let_{}", l.name), &l.ty, &v);
+                    let v = self.define(&format!("let_{}", l.name), &l.ty, &v, pc);
                     env.insert(l.name.clone(), v);
                     self.lets.push((l.name.clone(), l.ty.clone()));
                 }
@@ -404,16 +442,6 @@ impl Gen<'_> {
         c
     }
 
-    /// A term of `f` in exact math, outside any clause (a division's divisor goal isn't
-    /// collected: the caller says when it has a value).
-    fn exact_term(&mut self, f: &Func, e: &Expr, env: &HashMap<String, T>) -> T {
-        let (wd, guards) = (self.wd.take(), self.guards.replace(vec![]));
-        let t = self.tr(f, e, env, &[], false);
-        self.guards = guards;
-        self.wd = wd;
-        t
-    }
-
     /// `pc` extended by `cond`. Inside `clause` or the function's own contract, when the
     /// extended path guards a division (`guards_division`), the whole path becomes one fresh
     /// Bool constant, so each divisor's guard names it instead of copying it (`a1 && a2 && ...`
@@ -447,10 +475,9 @@ impl Gen<'_> {
         }
         let v = self.declare("op", &Ty::I64).s().to_string();
         // Defined only where it runs, so a dead branch can't force a huge value into models.
-        let def = if pc.is_empty() {
-            format!("(= {v} {t})")
-        } else {
-            format!("(=> {} (= {v} {t}))", and(pc))
+        let def = match self.when(pc) {
+            None => format!("(= {v} {t})"),
+            Some(w) => format!("(=> {w} (= {v} {t}))"),
         };
         self.fact(Why::Def, def);
         self.range(e, pc, &v);
@@ -600,6 +627,7 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
         calls: HashMap::new(),
         fresh: 0,
         nonlinear: false,
+        paths: HashMap::new(),
         wd: None,
         wd_clause: (false, 0),
         guards: None,
@@ -885,145 +913,56 @@ impl Edges<'_> {
 }
 
 /// Walks a function for comparisons, with the solver's condition for reaching each. Every
-/// node is visited once and its conditions are named, so the problems grow with the program.
+/// node is visited once, and its value and the condition for it to have one are named
+/// constants built from its parts' names, so the problems grow with the program.
 struct EdgeWalk<'a> {
     g: Gen<'a>,
-    f: &'a Func,
+    /// The value of each name in scope: parameters, `let`s around (one the solver can't
+    /// express is left out), and in `ensures`, `result`.
     env: HashMap<String, T>,
-    /// Translations of expressions over the parameters alone, by span: the same span always
-    /// means the same thing.
-    ints: HashMap<(usize, usize), String>,
-    bools: HashMap<(usize, usize), String>,
-    /// Names bound by the `let`s in scope.
-    bound: Vec<&'a str>,
     /// Each comparison, its node, the condition for reaching it with both sides having
     /// values, and its sides.
     found: Vec<(Comparison<'a>, &'a Expr, String, String, String)>,
 }
 
+/// What a walked node gives: when it has a value (`true` where that can't be said), and the
+/// value, if the solver can express it.
+type Walked = (String, Option<T>);
+
 impl<'a> EdgeWalk<'a> {
-    /// Over the parameters alone: no name a `let` in scope has bound, no call, no `result`.
-    fn params_only(&self, e: &Expr) -> bool {
-        let mut ok = true;
-        walk(e, &mut |x| match &x.kind {
-            ExprKind::Var(n) => {
-                ok &= self.f.params.iter().any(|(m, _)| m == n) && !self.bound.contains(&n.as_str())
-            }
-            ExprKind::Result | ExprKind::Call(..) | ExprKind::Hole | ExprKind::Block(..) => {
-                ok = false
-            }
-            _ => {}
-        });
-        ok
-    }
-
-    /// The exact value of an integer expression over the parameters, built from its parts'
-    /// names (each part is translated once).
-    fn int(&mut self, x: &Expr) -> Option<String> {
-        if let Some(t) = self.ints.get(&(x.lo, x.hi)) {
-            return Some(t.clone());
-        }
-        if !self.params_only(x) {
-            return None;
-        }
-        let t = match &x.kind {
-            ExprKind::Binary(op @ (BinOp::Div | BinOp::Rem), a, b) => {
-                let (ta, tb) = (self.int(a)?, self.int(b)?);
-                self.g.div(x, &[], *op, &ta, &tb, false)
-            }
-            ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub | BinOp::Mul), a, b) => {
-                let (ta, tb) = (self.int(a)?, self.int(b)?);
-                if *op == BinOp::Mul && !is_const(&ta) && !is_const(&tb) {
-                    self.g.nonlinear = true;
-                }
-                let sym = match op {
-                    BinOp::Add => "+",
-                    BinOp::Sub => "-",
-                    _ => "*",
-                };
-                self.name_int(format!("({sym} {ta} {tb})"))
-            }
-            ExprKind::Unary(UnOp::Neg, a) => {
-                let ta = self.int(a)?;
-                self.name_int(format!("(- {ta})"))
-            }
-            ExprKind::If(c, a, b) => {
-                let (tc, ta, tb) = (self.bool(c)?, self.int(a)?, self.int(b)?);
-                self.name_int(format!("(ite {tc} {ta} {tb})"))
-            }
-            _ => self.g.exact_term(self.f, x, &self.env).s().to_string(),
-        };
-        self.ints.insert((x.lo, x.hi), t.clone());
-        Some(t)
-    }
-
-    /// `t` as a fresh named integer.
-    fn name_int(&mut self, t: String) -> String {
-        let c = self.g.declare("edge_n", &Ty::I64).s().to_string();
-        self.g.fact(Why::Def, format!("(= {c} {t})"));
+    /// `t` as a fresh named constant of type `ty` (an integer or a Boolean), equal to `t`
+    /// where `when` holds. Integers are only defined where their node is reached and its
+    /// operands have values: elsewhere the solver may pick any value, so code that never
+    /// runs (repeated squaring under `if false`) can't force huge numbers into a model.
+    fn name_as(&mut self, t: String, ty: &Ty, when: &str) -> String {
+        let sort = if *ty == Ty::Bool { Ty::Bool } else { Ty::I64 };
+        let c = self.g.declare("edge", &sort).s().to_string();
+        let eq = format!("(= {c} {t})");
+        self.g.fact(
+            Why::Def,
+            if when == "true" {
+                eq
+            } else {
+                format!("(=> {when} {eq})")
+            },
+        );
         c
     }
 
-    /// The value of a Boolean expression over the parameters, as a name. `&&`, `||`, `==>`
-    /// and `!` are built from their parts' names.
-    fn bool(&mut self, x: &Expr) -> Option<String> {
-        if let Some(t) = self.bools.get(&(x.lo, x.hi)) {
-            return Some(t.clone());
-        }
-        let t = match &x.kind {
-            ExprKind::Bool(b) => b.to_string(),
-            ExprKind::Unary(UnOp::Not, a) => format!("(not {})", self.bool(a)?),
-            ExprKind::Binary(op @ (BinOp::And | BinOp::Or | BinOp::Implies), a, b) => {
-                let (a, b) = (self.bool(a)?, self.bool(b)?);
-                let t = match op {
-                    BinOp::And => format!("(and {a} {b})"),
-                    BinOp::Or => format!("(or {a} {b})"),
-                    _ => format!("(or (not {a}) {b})"),
-                };
-                self.name(t)
-            }
-            ExprKind::Binary(op, a, b) if a.ty.as_ref().is_some_and(Ty::is_int) => {
-                let (ta, tb) = (self.int(a)?, self.int(b)?);
-                let t = match op {
-                    BinOp::Eq => format!("(= {ta} {tb})"),
-                    BinOp::Ne => format!("(not (= {ta} {tb}))"),
-                    BinOp::Lt => format!("(< {ta} {tb})"),
-                    BinOp::Le => format!("(<= {ta} {tb})"),
-                    BinOp::Gt => format!("(> {ta} {tb})"),
-                    _ => format!("(>= {ta} {tb})"),
-                };
-                self.name(t)
-            }
-            ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), a, b)
-                if a.ty.as_ref() == Some(&Ty::Bool) =>
-            {
-                let (ta, tb) = (self.bool(a)?, self.bool(b)?);
-                let t = format!("(= {ta} {tb})");
-                self.name(if *op == BinOp::Eq {
-                    t
-                } else {
-                    format!("(not {t})")
-                })
-            }
-            ExprKind::If(c, a, b) => {
-                let (tc, ta, tb) = (self.bool(c)?, self.bool(a)?, self.bool(b)?);
-                self.name(format!("(ite {tc} {ta} {tb})"))
-            }
-            _ if self.params_only(x) => {
-                let t = self.g.exact_term(self.f, x, &self.env).s().to_string();
-                self.name(t)
-            }
-            _ => return None,
-        };
-        self.bools.insert((x.lo, x.hi), t.clone());
-        Some(t)
-    }
-
-    /// `t` as a fresh named Bool.
     fn name(&mut self, t: String) -> String {
-        let c = self.g.declare("edge", &Ty::Bool).s().to_string();
-        self.g.fact(Why::Def, format!("(= {c} {t})"));
-        c
+        self.name_as(t, &Ty::Bool, "true")
+    }
+
+    /// `if c { a } else { b }` for values of type `ty`, pairs part by part.
+    fn ite(&mut self, c: &str, a: &T, b: &T, ty: &Ty, when: &str) -> T {
+        match (a, b, ty) {
+            (T::P(a0, a1), T::P(b0, b1), Ty::Pair(t0, t1)) => T::P(
+                Box::new(self.ite(c, a0, b0, t0, when)),
+                Box::new(self.ite(c, a1, b1, t1, when)),
+            ),
+            (T::S(a), T::S(b), _) => T::S(self.name_as(format!("(ite {c} {a} {b})"), ty, when)),
+            _ => unreachable!("the type checker matched the branches"),
+        }
     }
 
     /// All of `parts`, as one name (or `true`), so it's never copied as a whole.
@@ -1037,28 +976,30 @@ impl<'a> EdgeWalk<'a> {
     }
 
     /// The path and the solver's condition after `step`, whose expression has a value when
-    /// `def` holds. The condition is `None` once a guard isn't over the parameters:
-    /// comparisons past it are skipped. Other steps the solver can't express are left to the
-    /// interpreter's check.
+    /// `def` holds (and for a guard, has the value `val`). The condition is `None` once a
+    /// guard's value can't be expressed: comparisons past it are skipped. Other steps the
+    /// solver can't express are left to the interpreter's check.
     fn push(
         &mut self,
         step: Step<'a>,
         path: &Option<Rc<Path<'a>>>,
         cond: &Option<String>,
-        def: String,
+        (def, val): &Walked,
     ) -> (Option<Rc<Path<'a>>>, Option<String>) {
         let cond = match (cond, &step) {
             (None, _) => None,
-            (Some(c), Step::Guard(x, v)) => self.bool(x).map(|t| {
+            (Some(c), Step::Guard(_, v)) => val.as_ref().map(|t| {
                 // It has a value, and that value is `v`.
-                let t = if *v { t } else { format!("(not {t})") };
-                self.all(vec![c.clone(), def, t])
+                let t = t.s();
+                let t = if *v {
+                    t.to_string()
+                } else {
+                    format!("(not {t})")
+                };
+                self.all(vec![c.clone(), def.clone(), t])
             }),
-            (Some(c), _) => Some(self.all(vec![c.clone(), def])),
+            (Some(c), _) => Some(self.all(vec![c.clone(), def.clone()])),
         };
-        if let Step::Let(n, _) = step {
-            self.bound.push(n);
-        }
         let path = Some(Rc::new(Path {
             step,
             before: path.clone(),
@@ -1066,47 +1007,94 @@ impl<'a> EdgeWalk<'a> {
         (path, cond)
     }
 
-    /// Walks `e`, reached on `path` under `cond`. Returns when `e` has a value: divisors
-    /// nonzero, guarded operands with values, and in the body every arithmetic result within
-    /// i64; `true` where that can't be said.
+    /// Walks `e`, reached on `path` under `cond`. Something has a value when its divisors are
+    /// nonzero, its guarded operands have values, and in the body every arithmetic result is
+    /// within i64.
     fn walk(
         &mut self,
         e: &'a Expr,
         path: &Option<Rc<Path<'a>>>,
         cond: &Option<String>,
         root: Root,
-    ) -> String {
+    ) -> Walked {
+        // A scalar value (an integer or a Boolean); a pair isn't one.
+        let int = |t: &Option<T>| match t {
+            Some(T::S(s)) => Some(s.clone()),
+            _ => None,
+        };
         match &e.kind {
+            ExprKind::Int(n) => ("true".into(), Some(T::S(lit(*n)))),
+            ExprKind::Bool(b) => ("true".into(), Some(T::S(b.to_string()))),
+            ExprKind::Var(n) => ("true".into(), self.env.get(n).cloned()),
+            ExprKind::Result => ("true".into(), self.env.get("result").cloned()),
             ExprKind::Binary(op, a, b) => {
-                let da = self.walk(a, path, cond, root);
+                let wa = self.walk(a, path, cond, root);
                 let step = match op {
                     BinOp::And | BinOp::Implies => Step::Guard(a, true),
                     BinOp::Or => Step::Guard(a, false),
                     _ => Step::Ran(a),
                 };
-                let (p2, c2) = self.push(step, path, cond, da.clone());
-                let db = self.walk(b, &p2, &c2, root);
-                let def = match op {
-                    BinOp::And | BinOp::Implies | BinOp::Or if db != "true" => match self.bool(a) {
-                        Some(va) if *op == BinOp::Or => {
-                            vec![da.clone(), format!("(or {va} {db})")]
-                        }
+                let (p2, c2) = self.push(step, path, cond, &wa);
+                let wb = self.walk(b, &p2, &c2, root);
+                let ((da, va), (db, vb)) = (wa, wb);
+                let (x, y) = (int(&va), int(&vb));
+                let is_int = a.ty.as_ref().is_some_and(Ty::is_int);
+                let val = match (op, &x, &y, cond) {
+                    (_, Some(x), Some(y), Some(c)) if is_int || a.ty == Some(Ty::Bool) => {
+                        let t = match op {
+                            BinOp::Div | BinOp::Rem => {
+                                let when = self.all(vec![c.clone(), da.clone(), db.clone()]);
+                                Some(self.g.div(e, &[when], *op, x, y, false))
+                            }
+                            BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                                if *op == BinOp::Mul && !is_const(x) && !is_const(y) {
+                                    self.g.nonlinear = true;
+                                }
+                                let sym = match op {
+                                    BinOp::Add => "+",
+                                    BinOp::Sub => "-",
+                                    _ => "*",
+                                };
+                                let when = self.all(vec![c.clone(), da.clone(), db.clone()]);
+                                Some(self.name_as(format!("({sym} {x} {y})"), &Ty::I64, &when))
+                            }
+                            _ => {
+                                let t = match op {
+                                    BinOp::Eq => format!("(= {x} {y})"),
+                                    BinOp::Ne => format!("(not (= {x} {y}))"),
+                                    BinOp::Lt => format!("(< {x} {y})"),
+                                    BinOp::Le => format!("(<= {x} {y})"),
+                                    BinOp::Gt => format!("(> {x} {y})"),
+                                    BinOp::Ge => format!("(>= {x} {y})"),
+                                    BinOp::And => format!("(and {x} {y})"),
+                                    BinOp::Or => format!("(or {x} {y})"),
+                                    _ => format!("(or (not {x}) {y})"),
+                                };
+                                Some(self.name(t))
+                            }
+                        };
+                        t.map(T::S)
+                    }
+                    _ => None,
+                };
+                let mut def = match op {
+                    BinOp::And | BinOp::Implies | BinOp::Or if db != "true" => match &x {
+                        Some(va) if *op == BinOp::Or => vec![da.clone(), format!("(or {va} {db})")],
                         Some(va) => vec![da.clone(), format!("(or (not {va}) {db})")],
                         // Whether the right side runs can't be said here.
                         None => vec![da.clone()],
                     },
-                    BinOp::Div | BinOp::Rem => match self.int(b) {
+                    BinOp::Div | BinOp::Rem => match &y {
                         Some(vb) => vec![da.clone(), db.clone(), format!("(not (= {vb} 0))")],
                         None => vec![da.clone(), db.clone()],
                     },
                     _ => vec![da.clone(), db.clone()],
                 };
-                let mut def = def;
                 if root == Root::Body
                     && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div)
-                    && let Some(t) = self.int(e)
+                    && let Some(t) = &val
                 {
-                    def.push(in_range(&t));
+                    def.push(in_range(t.s()));
                 }
                 let def = self.all(def);
                 if let Some(c) = cond
@@ -1114,8 +1102,8 @@ impl<'a> EdgeWalk<'a> {
                         op,
                         BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne
                     )
-                    && a.ty.as_ref().is_some_and(Ty::is_int)
-                    && let (Some(x), Some(y)) = (self.int(a), self.int(b))
+                    && is_int
+                    && let (Some(x), Some(y)) = (x, y)
                 {
                     let reach = self.all(vec![c.clone(), def.clone()]);
                     let cmp = Comparison {
@@ -1126,60 +1114,105 @@ impl<'a> EdgeWalk<'a> {
                     };
                     self.found.push((cmp, e, reach, x, y));
                 }
-                def
+                (def, val)
             }
             ExprKind::If(c, t, f) => {
-                let dc = self.walk(c, path, cond, root);
-                let mut ds = vec![];
+                let wc = self.walk(c, path, cond, root);
+                let mut ws = vec![];
                 for (v, x) in [(true, t), (false, f)] {
-                    let (p2, c2) = self.push(Step::Guard(c, v), path, cond, dc.clone());
-                    ds.push(self.walk(x, &p2, &c2, root));
+                    let (p2, c2) = self.push(Step::Guard(c, v), path, cond, &wc);
+                    ws.push(self.walk(x, &p2, &c2, root));
                 }
-                let branch = match self.bool(c) {
-                    _ if ds.iter().all(|d| d == "true") => "true".into(),
-                    Some(vc) => format!("(ite {vc} {} {})", ds[0], ds[1]),
+                let (dc, vc) = wc;
+                let ((dt, vt), (df, vf)) = (ws.remove(0), ws.remove(0));
+                let branch = match &vc {
+                    _ if dt == "true" && df == "true" => "true".into(),
+                    Some(vc) => format!("(ite {} {dt} {df})", vc.s()),
                     None => "true".into(),
                 };
-                self.all(vec![dc, branch])
+                let val = match (&vc, &vt, &vf, &e.ty, cond) {
+                    (Some(v), Some(a), Some(b), Some(ty), Some(c)) => {
+                        let v = v.s().to_string();
+                        let when = self.all(vec![c.clone(), dc.clone()]);
+                        Some(self.ite(&v, a, b, ty, &when))
+                    }
+                    _ => None,
+                };
+                (self.all(vec![dc, branch]), val)
             }
-            ExprKind::Unary(UnOp::Neg, a) if root == Root::Body => {
-                let da = self.walk(a, path, cond, root);
-                match self.int(e) {
-                    Some(t) => self.all(vec![da, in_range(&t)]),
-                    None => da,
-                }
+            ExprKind::Unary(op, a) => {
+                let (da, va) = self.walk(a, path, cond, root);
+                let val = match (int(&va), cond) {
+                    (Some(t), Some(c)) => Some(match op {
+                        UnOp::Not => self.name(format!("(not {t})")),
+                        UnOp::Neg => {
+                            let when = self.all(vec![c.clone(), da.clone()]);
+                            self.name_as(format!("(- {t})"), &Ty::I64, &when)
+                        }
+                    }),
+                    _ => None,
+                };
+                let def = match (&val, op) {
+                    (Some(t), UnOp::Neg) if root == Root::Body => self.all(vec![da, in_range(t)]),
+                    _ => da,
+                };
+                (def, val.map(T::S))
             }
-            ExprKind::Unary(_, a) | ExprKind::Field(a, _) => self.walk(a, path, cond, root),
+            ExprKind::Field(a, i) => {
+                let (da, va) = self.walk(a, path, cond, root);
+                let val = match va {
+                    Some(T::P(x, y)) => Some(if *i == 0 { *x } else { *y }),
+                    _ => None,
+                };
+                (da, val)
+            }
             ExprKind::Pair(a, b) => {
-                let da = self.walk(a, path, cond, root);
-                let (p2, c2) = self.push(Step::Ran(a), path, cond, da.clone());
-                let db = self.walk(b, &p2, &c2, root);
-                self.all(vec![da, db])
+                let wa = self.walk(a, path, cond, root);
+                let (p2, c2) = self.push(Step::Ran(a), path, cond, &wa);
+                let (db, vb) = self.walk(b, &p2, &c2, root);
+                let (da, va) = wa;
+                let val = match (va, vb) {
+                    (Some(x), Some(y)) => Some(T::P(Box::new(x), Box::new(y))),
+                    _ => None,
+                };
+                (self.all(vec![da, db]), val)
             }
             ExprKind::Call(_, args) => {
                 let (mut path, mut cond) = (path.clone(), cond.clone());
                 let mut defs = vec![];
                 for a in args {
-                    let d = self.walk(a, &path, &cond, root);
-                    (path, cond) = self.push(Step::Ran(a), &path, &cond, d.clone());
-                    defs.push(d);
+                    let w = self.walk(a, &path, &cond, root);
+                    (path, cond) = self.push(Step::Ran(a), &path, &cond, &w);
+                    defs.push(w.0);
                 }
-                self.all(defs)
+                (self.all(defs), None)
             }
             ExprKind::Block(lets, body) => {
-                let outer = self.bound.len();
                 let (mut path, mut cond) = (path.clone(), cond.clone());
                 let mut defs = vec![];
+                // Names the `let`s hide, to put back after the block.
+                let mut hidden = vec![];
                 for l in lets {
-                    let d = self.walk(&l.value, &path, &cond, root);
-                    (path, cond) = self.push(Step::Let(&l.name, &l.value), &path, &cond, d.clone());
+                    let w = self.walk(&l.value, &path, &cond, root);
+                    (path, cond) = self.push(Step::Let(&l.name, &l.value), &path, &cond, &w);
+                    let (d, v) = w;
+                    hidden.push((l.name.clone(), self.env.remove(&l.name)));
+                    if let Some(v) = v {
+                        self.env.insert(l.name.clone(), v);
+                    }
                     defs.push(d);
                 }
-                defs.push(self.walk(body, &path, &cond, root));
-                self.bound.truncate(outer);
-                self.all(defs)
+                let (db, val) = self.walk(body, &path, &cond, root);
+                defs.push(db);
+                for (n, old) in hidden.into_iter().rev() {
+                    self.env.remove(&n);
+                    if let Some(old) = old {
+                        self.env.insert(n, old);
+                    }
+                }
+                (self.all(defs), val)
             }
-            _ => "true".into(),
+            ExprKind::Hole => ("true".into(), None),
         }
     }
 }
@@ -1189,8 +1222,8 @@ impl<'a> EdgeWalk<'a> {
 /// a value, and its guards the right ones) exactly on its edge or one off, or one integer
 /// parameter at an extreme. Each comes twice: first with every integer parameter within
 /// `small` of zero, then without that limit. Only comparisons of integers whose sides and
-/// guards use parameters alone count (no `result`, no `let`ed name, no call). Returns the
-/// start all problems share, and the problems. The models are proposals: the caller checks
+/// guards the solver can express count (not ones using a call's result). Returns the start
+/// all problems share, and the problems. The models are proposals: the caller checks
 /// every input, and every edge, in the interpreter.
 pub fn edges<'a>(p: &'a Program, f: &'a Func, small: i128) -> Edges<'a> {
     let mut g = Gen {
@@ -1204,6 +1237,7 @@ pub fn edges<'a>(p: &'a Program, f: &'a Func, small: i128) -> Edges<'a> {
         calls: HashMap::new(),
         fresh: 0,
         nonlinear: false,
+        paths: HashMap::new(),
         wd: None,
         wd_clause: (false, 0),
         guards: None,
@@ -1227,21 +1261,20 @@ pub fn edges<'a>(p: &'a Program, f: &'a Func, small: i128) -> Edges<'a> {
     }
     let mut w = EdgeWalk {
         g,
-        f,
         env,
-        ints: HashMap::new(),
-        bools: HashMap::new(),
-        bound: vec![],
         found: vec![],
     };
     let start = Some("true".to_string());
     for r in &f.requires {
         w.walk(r, &None, &start, Root::Requires);
     }
-    // `ensures` is only reached when the body returns.
-    let returns = Some(w.walk(&f.body, &None, &start, Root::Body));
+    // `ensures` is only reached when the body returns, and sees its value as `result`.
+    let (returns, result) = w.walk(&f.body, &None, &start, Root::Body);
+    if let Some(r) = result {
+        w.env.insert("result".into(), r);
+    }
     for q in &f.ensures {
-        w.walk(q, &None, &returns, Root::Ensures);
+        w.walk(q, &None, &Some(returns.clone()), Root::Ensures);
     }
     let mut wants: Vec<(Edge, String, Option<Comparison>)> = vec![];
     for (cmp, e, reach, x, y) in std::mem::take(&mut w.found) {
@@ -1335,6 +1368,7 @@ pub fn compare(old_f: &Func, new_p: &Program, new_f: &Func) -> Result<CompareVcs
         calls: HashMap::new(),
         fresh: 0,
         nonlinear: false,
+        paths: HashMap::new(),
         wd: None,
         wd_clause: (false, 0),
         guards: None,
@@ -1432,6 +1466,7 @@ pub fn consistency(
         calls: HashMap::new(),
         fresh: 0,
         nonlinear: false,
+        paths: HashMap::new(),
         wd: None,
         wd_clause: (false, 0),
         guards: None,
@@ -1494,6 +1529,32 @@ mod tests {
             }));
         }
         drop(path);
+    }
+
+    /// A `let` is defined only on its path, and the path is named once: 300 lets under a
+    /// 300-part guard, with 5 `ensures`, don't each copy the guard.
+    #[test]
+    fn guarded_lets_size() {
+        let guard = (0..300)
+            .map(|i| format!("x > {i}"))
+            .collect::<Vec<_>>()
+            .join(" && ");
+        let lets: String = (0..300)
+            .map(|i| format!("    let a{i}: i64 = x;\n"))
+            .collect();
+        let src = format!(
+            "fn f(x: i64) -> i64\n{}{{\n    if {guard} {{\n{lets}    a0\n    }} else {{ 0 }}\n}}\n",
+            "    ensures result >= 0 || true\n".repeat(5)
+        );
+        // Parsing a long chain needs more stack than a test thread has.
+        let bytes = std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || smt_bytes(&src))
+            .unwrap()
+            .join()
+            .unwrap();
+        eprintln!("guarded_lets_size: {bytes}");
+        assert!(bytes < 2_000_000, "{bytes}");
     }
 
     /// `verve examples` translates each expression once and names each path's condition, so

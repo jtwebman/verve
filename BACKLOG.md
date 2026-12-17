@@ -71,7 +71,8 @@ Exit (from `plan.md`): the overdraft demo runs end to end with change reports an
 - [x] `verve guarantees FILE FUNC`: each `ensures` clause, its status, and the facts its proof rests on.
 - [x] `verve callers FILE FUNC`: every call site and the status of each callee `requires` there.
 - [x] `verve examples FILE FUNC`: the solver proposes inputs on and next to each comparison's edge and at each parameter's extremes (small values first); the interpreter checks `requires` and the edge, and gives every result.
-- [ ] `verve examples`: also cover comparisons over `let`ed names, call results and `result` (bind lets and calls in the solver's view, as the VC does).
+- [x] `verve examples`: also cover comparisons over `let`ed names and `result`.
+- [ ] `verve examples`: also cover comparisons over a call's result (a fresh value with the callee's `ensures`), and model callee `requires` on the way.
 - [x] `verve impact FILE FUNC CLAUSE`: every proven obligation in the program that has the clause as a fact, proven again without it: needs it (confirmed counterexample), doesn't (checked proof) or unsettled.
 - [x] `verve why FILE OBLIGATION`: the facts a proven obligation needs, found by re-proving without each group (parameter types, each `requires`, each callee `requires`/`ensures` clause per call, earlier arithmetic and divisors). Every reduced proof is Carcara-checked; each needed fact has a counterexample without it.
 - [ ] Language-card test harness: a fresh model gets only `verve learn`, the examples and an English task in an empty directory; hidden behavior checks score the result. Record tokens, first-try result and repairs.

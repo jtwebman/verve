@@ -278,7 +278,23 @@ fn replay_matches_exact_failure() {
     }
 }
 
-/// A forged or partial model in the evidence store must never turn into a disproof.
+/// A forged model for the problem in `smt2`: complete (every constant has a value, so it isn't
+/// just ignored) but made up (all 0 and false).
+fn forged_model(smt2: &Path) -> String {
+    let mut m = String::from("sat\n(\n");
+    for line in std::fs::read_to_string(smt2).unwrap().lines() {
+        if let Some(rest) = line.strip_prefix("(declare-const ") {
+            let mut w = rest.split_whitespace();
+            let (n, sort) = (w.next().unwrap(), w.next().unwrap().trim_end_matches(')'));
+            let v = if sort == "Bool" { "false" } else { "0" };
+            m += &format!("(define-fun {n} () {sort} {v})\n");
+        }
+    }
+    m + ")\n"
+}
+
+/// A forged model in the evidence store must never turn into a disproof. (A partial one is
+/// ignored: `prove` refuses a model that leaves a constant out.)
 #[test]
 fn forged_models_are_not_disproofs() {
     let ev = scratch("forged");
@@ -289,7 +305,7 @@ fn forged_models_are_not_disproofs() {
         let p = e.unwrap().path();
         match p.extension().and_then(|x| x.to_str()) {
             Some("alethe") => std::fs::remove_file(&p).unwrap(),
-            Some("smt2") => std::fs::write(p.with_extension("model"), "sat\n").unwrap(),
+            Some("smt2") => std::fs::write(p.with_extension("model"), forged_model(&p)).unwrap(),
             _ => {}
         }
     }
@@ -330,11 +346,15 @@ fn replay_rejects_wrong_span() {
         .find_map(|l| l.strip_prefix("(declare-const v_x_"))
         .and_then(|r| r.split_whitespace().next())
         .unwrap();
-    std::fs::write(
-        ev.join(format!("{h}.model")),
-        format!("sat\n(\n(define-fun v_x_{x} () Int 9223372036854775807)\n)\n"),
-    )
-    .unwrap();
+    // A complete model (others made up), so it reaches the replay check.
+    let zero = format!("(define-fun v_x_{x} () Int 0)");
+    let model = forged_model(&ev.join(format!("{h}.smt2")));
+    assert!(model.contains(&zero), "{model}");
+    let model = model.replace(
+        &zero,
+        &format!("(define-fun v_x_{x} () Int 9223372036854775807)"),
+    );
+    std::fs::write(ev.join(format!("{h}.model")), model).unwrap();
     let (_, r, _) = check(&file, &ev, &["--no-solver"]);
     let outer = r["obligations"]
         .as_array()
@@ -344,6 +364,13 @@ fn replay_rejects_wrong_span() {
         .unwrap();
     assert!(
         outer["status"] != "disproven" && outer["replayed"] != true,
+        "{outer}"
+    );
+    // It got as far as the replay, which refused it.
+    assert!(
+        outer["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("did not replay")),
         "{outer}"
     );
 }
@@ -437,7 +464,7 @@ fn run_accepts_nested_pairs() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42");
 }
 
-/// A forged premise model (here: empty) must not make a premise count as reachable.
+/// A forged premise model must not make a premise count as reachable.
 #[test]
 fn forged_premise_models_are_rejected() {
     let dir = scratch("premise-forged");
@@ -453,7 +480,7 @@ fn forged_premise_models_are_rejected() {
     for e in std::fs::read_dir(&ev).unwrap() {
         let p = e.unwrap().path();
         if p.extension().is_some_and(|x| x == "model") {
-            std::fs::write(&p, "sat\n").unwrap();
+            std::fs::write(&p, forged_model(&p.with_extension("smt2"))).unwrap();
         }
     }
     let (code, r, _) = check(&file, &ev, &["--no-solver"]);
@@ -629,7 +656,7 @@ fn compare_narrower_and_stronger() {
     assert_eq!(r["old_guarantees"][0]["result"], -1);
 }
 
-/// A forged (here: empty) stored model must never become a compare example.
+/// A forged stored model must never become a compare example.
 #[test]
 fn compare_rejects_forged_examples() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/compare");
@@ -641,7 +668,7 @@ fn compare_rejects_forged_examples() {
     for e in std::fs::read_dir(&ev).unwrap() {
         let p = e.unwrap().path();
         if p.extension().is_some_and(|x| x == "model") {
-            std::fs::write(&p, "sat\n").unwrap();
+            std::fs::write(&p, forged_model(&p.with_extension("smt2"))).unwrap();
         }
     }
     let (code, r) = compare_json(&old, &new, "withdraw", &ev);
@@ -1691,6 +1718,9 @@ fn examples_show_the_edges() {
          fn r(x: i64, y: i64) -> i64\n    ensures x == 42 ==> y > 0\n{ 9223372036854775807 - y + 1 }\n\
          fn pos(n: i64) -> i64\n    requires n > 0\n{ n }\n\
          fn c(x: i64) -> bool\n{ let z: i64 = pos(x); x == 0 }\n\
+         fn fee(amount: i64) -> i64\n    requires amount >= 0 && amount < 1000000\n    ensures result >= 5\n{ let fee: i64 = amount / 100; if fee >= 5 { fee } else { 5 } }\n\
+         fn sh(x: i64) -> bool\n    requires x < 100\n{ let x: i64 = x + 1; x == 10 }\n\
+         fn pr(x: i64) -> bool\n    requires x < 100\n{ let p: (i64, i64) = (x, x + 1); p.1 == 7 }\n\
          fn k(x: i64) -> bool\n{ let z: i64 = 100 / x; x == // \u{1b}[2J\n 0 }\n",
     )
     .unwrap();
@@ -1708,7 +1738,33 @@ fn examples_show_the_edges() {
     let text = ex("f").to_string();
     assert!(text.contains("on the edge of `x == 0`"), "{text}");
     assert!(!text.contains("y > 5") && !text.contains("1 / x"), "{text}");
-    assert_eq!(ex("g"), json!([]));
+    // Comparisons over `let`s and over `result` get examples too.
+    let fee_rows = ex("fee");
+    let on = |rows: &Value, label: &str| -> Value {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| {
+                r["edges"]
+                    .to_string()
+                    .contains(&format!("\"on the edge of `{label}`"))
+            })
+            .unwrap_or_else(|| panic!("no example on `{label}`: {rows:#}"))
+            .clone()
+    };
+    let r = on(&fee_rows, "fee >= 5");
+    let amount = r["inputs"]["amount"].as_i64().unwrap();
+    assert!((500..600).contains(&amount), "{r}");
+    assert_eq!(r["result"], json!(5));
+    assert_eq!(on(&fee_rows, "result >= 5")["result"], json!(5));
+    // A `let` that hides a parameter: the comparison is over the new `x`, which is x + 1.
+    assert_eq!(on(&ex("sh"), "x == 10")["inputs"]["x"], json!(9));
+    assert_eq!(on(&ex("pr"), "p.1 == 7")["inputs"]["x"], json!(6));
+    // In g the `let`'s `x` (always 0) hides the pair parameter: its comparison is always on
+    // the edge, never one off.
+    let g = ex("g").to_string();
+    assert!(g.contains("\"on the edge of `x == 0`"), "{g}");
+    assert!(!g.contains("one below") && !g.contains("one above"), "{g}");
     // A guard that must be false still needs a value: `10 / x` at x = 0 doesn't reach `y == 42`.
     let m = ex("m");
     assert!(
@@ -1948,4 +2004,33 @@ fn guarantees_list_clauses_and_what_they_rest_on() {
     );
     assert_eq!(run("k").1.unwrap()["guarantees"], json!([]));
     assert_eq!(run("nope").0, Some(2));
+}
+
+/// A `let` in a branch that never runs can't force a huge value into a model: repeated
+/// squaring under `if false` once made the solver answer `sat` with no model in time, which
+/// `verve check` reported as a possible verifier bug.
+#[test]
+fn dead_branch_lets_stay_small() {
+    let ev = scratch("deadlets");
+    std::fs::create_dir_all(&ev).unwrap();
+    let file = ev.join("sq.vv");
+    let lets = "let y: i64 = y * y; ".repeat(30);
+    std::fs::write(
+        &file,
+        format!(
+            "fn f(x: i64) -> bool\n    requires if false {{ let y: i64 = 2; {lets}y == 0 }} else {{ x == 1 }}\n{{ true }}\n"
+        ),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(BIN)
+            .args(args)
+            .env("VERVE_EVIDENCE", &ev)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let file = file.to_str().unwrap();
+    assert!(run(&["check", file]).contains("fn f: proven"));
+    assert!(run(&["examples", file, "f"]).contains("f(1) = true"));
 }
