@@ -684,7 +684,7 @@ fn spec_catches_seven_broken_withdrawals() {
             name.starts_with(&format!("{m}.ensures."))
                 && !name.ends_with(".premise")
                 && o["status"] == "disproven"
-                && o.get("actual").is_some()
+                && o["replayed"] == true
         });
         assert!(caught, "{m} was not caught by an ensures clause: {r:#}");
     }
