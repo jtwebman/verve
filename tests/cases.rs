@@ -1689,6 +1689,8 @@ fn examples_show_the_edges() {
          fn q(x: i64) -> bool\n{ let skip: bool = true; let b: bool = skip || 1 / 0 == 0; x == 42 }\n\
          fn o(x: i64, y: i64) -> bool\n{ let n: i64 = 9223372036854775807 - y + 1; x == 42 }\n\
          fn r(x: i64, y: i64) -> i64\n    ensures x == 42 ==> y > 0\n{ 9223372036854775807 - y + 1 }\n\
+         fn pos(n: i64) -> i64\n    requires n > 0\n{ n }\n\
+         fn c(x: i64) -> bool\n{ let z: i64 = pos(x); x == 0 }\n\
          fn k(x: i64) -> bool\n{ let z: i64 = 100 / x; x == // \u{1b}[2J\n 0 }\n",
     )
     .unwrap();
@@ -1731,6 +1733,14 @@ fn examples_show_the_edges() {
     // ... and before `ensures`, which only runs when the body returns.
     let text = ex("r").to_string();
     assert!(text.contains("on the edge of `x == 42`"), "{text}");
+    // The solver doesn't know `pos` needs n > 0, so it proposes x = 0; the interpreter says
+    // the call fails first, so `x == 0` gets no "on the edge" example.
+    let text = ex("c").to_string();
+    assert!(
+        !text.contains("\"on the edge of `x == 0`")
+            && text.contains("\"one above the edge of `x == 0`"),
+        "{text}"
+    );
     // A `let` in the body doesn't hide the parameter in the contract.
     let text = ex("h").to_string();
     assert!(
@@ -1751,8 +1761,8 @@ fn examples_show_the_edges() {
 
     // The extreme the plan asks for: a huge withdrawal is rejected, balance unchanged.
     assert!(
-        rows.iter()
-            .any(|r| r["inputs"]["amount"] == json!(i64::MAX) && r["result"][0] == json!(false)),
+        rows.iter().any(|r| r["inputs"]["amount"] == json!(i64::MAX)
+            && r["result"] == json!([false, r["inputs"]["balance"]])),
         "{rows:#?}"
     );
 }
