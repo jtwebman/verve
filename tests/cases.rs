@@ -612,6 +612,18 @@ fn compare_narrower_and_stronger() {
         "{r:#}"
     );
     assert_eq!(r["new_guarantees"][1]["status"], "new");
+    // A differently worded clause the old ones imply is "already_implied", and a stronger old
+    // clause dropped for a weaker new one is "weakened".
+    let looser = "fn f(x: i64) -> i64\n    requires x >= 0\n    ensures result >= -1\n{ x }\n";
+    let (code, r) = compare_json(base, looser, "f", &scratch("looser"));
+    assert_eq!(
+        (code, r["verdict"].as_str()),
+        (1, Some("weakened")),
+        "{r:#}"
+    );
+    assert_eq!(r["new_guarantees"][0]["status"], "already_implied");
+    assert_eq!(r["old_guarantees"][0]["status"], "weakened");
+    assert_eq!(r["old_guarantees"][0]["result"], -1);
 }
 
 /// A forged (here: empty) stored model must never become a compare example.
@@ -632,8 +644,7 @@ fn compare_rejects_forged_examples() {
     let (code, r) = compare_json(&old, &new, "withdraw", &ev);
     assert_eq!((code, r["verdict"].as_str()), (1, Some("unknown")), "{r:#}");
     let text = r.to_string();
-    assert!(
-        !text.contains("\"weakened\"") && !text.contains("\"some\""),
-        "{r:#}"
-    );
+    for word in ["\"weakened\"", "\"some\"", "\"new\""] {
+        assert!(!text.contains(word), "forged example in {r:#}");
+    }
 }
