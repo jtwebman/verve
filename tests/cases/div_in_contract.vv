@@ -1,4 +1,4 @@
-// expect: half=proven bad_req=disproven ordered_req=proven bad_ens=disproven guarded_ens=proven wrong=disproven callee_safe=proven caller=proven short=proven
+// expect: half=proven bad_req=disproven ordered_req=proven bad_ens=disproven guarded_ens=proven wrong=disproven callee_safe=proven caller=proven short=proven or_skip=proven or_bad=disproven if_skip=proven if_bad=disproven
 fn half(x: i64) -> i64
     requires x >= 0
     ensures result == x / 2
@@ -43,3 +43,19 @@ fn short(x: i64, y: i64) -> i64
     requires y != 0 && x / y >= 0
     ensures result > 0 ==> x / result >= 1
 { if y > 0 { x / y } else { 0 } }
+
+fn or_skip(y: i64) -> i64
+    requires y == 0 || 10 / y > 0
+{ 0 }
+
+fn or_bad(y: i64) -> i64
+    requires y != 0 || 10 / y > 0
+{ 0 }
+
+fn if_skip(y: i64) -> i64
+    requires if y == 0 { true } else { 10 % y == 0 }
+{ 0 }
+
+fn if_bad(y: i64) -> i64
+    requires if y == 0 { 10 % y == 0 } else { true }
+{ 0 }
