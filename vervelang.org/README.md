@@ -14,6 +14,12 @@ Update the summary and completion test from the project plan. When an experiment
 
 ## Cloudflare
 
-The [Workers static assets configuration](https://developers.cloudflare.com/workers/static-assets/) in `wrangler.jsonc` serves only `public/`. Run `npx wrangler dev` from this directory for a Cloudflare preview. To publish, use this directory as the Workers project root, skip the build and use `npx wrangler deploy` with the intended Cloudflare account. Domain binding is separate. No DNS routes are included.
+The [Workers static assets configuration](https://developers.cloudflare.com/workers/static-assets/) in `wrangler.jsonc` serves only `public/` on the [custom domain](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) `vervelang.org`. Run `npx wrangler dev` from this directory for a local preview.
+
+Deploy only to the personal Cloudflare account that owns `vervelang.org`. Check `npx wrangler whoami` first. Set `VERVE_ACCOUNT_ID` to the verified personal account ID in your shell, then run this command from this directory.
+
+```sh
+CLOUDFLARE_ACCOUNT_ID="${VERVE_ACCOUNT_ID:?Set the personal account ID first}" npx wrangler deploy
+```
 
 Before publishing, check narrow and wide screens, keyboard navigation, reduced motion, dragging and pausing the knot, the three withdrawal presets with the bug on and off, and every roadmap entry.
