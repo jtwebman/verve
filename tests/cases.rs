@@ -886,6 +886,7 @@ fn overdraft_demo_end_to_end() {
             "ensures.one_dollar_from_zero"
         ])
     );
+    assert_eq!(consistency["conflict_unknown"], json!([]));
 
     // Step 4: the approved replacement is proven, and compare shows what changed: newly
     // allowed balances, the dropped "never negative" rule, and the new accept rule.
