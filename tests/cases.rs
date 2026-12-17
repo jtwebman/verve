@@ -839,11 +839,11 @@ fn overdraft_demo_end_to_end() {
             .collect()
     };
 
-    // Step 1: can't go negative, and every covered withdrawal succeeds. Proven; $1 from $0
-    // fails and leaves the balance alone.
+    // Step 1: can't go negative, and every covered withdrawal succeeds. Proven; $1 (100
+    // cents) from $0 fails and leaves the balance alone.
     let (code, r, _) = check(&old, &scratch("demo1"), &[]);
     assert_eq!(code, 0, "{r:#}");
-    assert_eq!(run(&old, &["0", "1"]), "(false, 0)");
+    assert_eq!(run(&old, &["0", "100"]), "(false, 0)");
 
     // Step 2: a $50 floor alone still lets the program reject every overdraft. Nothing in the
     // contract is broken, but the verifier flags it: the accept rule never fires (vacuous).
@@ -853,7 +853,11 @@ fn overdraft_demo_end_to_end() {
         &[],
     );
     assert!(
-        funcs(&r).contains(&("reject_all_overdrafts".into(), "vacuous".into())),
+        funcs(&r)
+            == vec![
+                ("withdraw".into(), "proven".into()),
+                ("reject_all_overdrafts".into(), "vacuous".into())
+            ],
         "{r:#}"
     );
 
@@ -864,6 +868,24 @@ fn overdraft_demo_end_to_end() {
         &[],
     );
     assert_eq!(funcs(&r), vec![("withdraw".into(), "inconsistent".into())]);
+    // Success would leave -$1, breaking "never negative": dropping that rule, the debit rule
+    // or the new requirement each fixes it; dropping "accept when covered" doesn't.
+    let consistency = r["obligations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["status"] == "inconsistent")
+        .unwrap()
+        .clone();
+    assert_eq!(consistency["inputs"], json!({"balance": 0, "amount": 100}));
+    assert_eq!(
+        consistency["conflict"],
+        json!([
+            "ensures.debit_on_accept",
+            "ensures.never_negative",
+            "ensures.one_dollar_from_zero"
+        ])
+    );
 
     // Step 4: the approved replacement is proven, and compare shows what changed: newly
     // allowed balances, the dropped "never negative" rule, and the new accept rule.
@@ -882,7 +904,7 @@ fn overdraft_demo_end_to_end() {
     // Step 5: the edge-case table on the interpreter, then the proofs replayed without the
     // solver from the evidence step 4 stored.
     for (start, amount, want) in [
-        ("0", "1", "(true, -1)"),
+        ("0", "100", "(true, -100)"),
         ("0", "5000", "(true, -5000)"),
         ("0", "5001", "(false, 0)"),
         ("-4900", "100", "(true, -5000)"),
