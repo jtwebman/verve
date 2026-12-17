@@ -1,6 +1,7 @@
 mod check;
 mod compare;
 mod interp;
+mod mutants;
 mod prove;
 mod syntax;
 mod vc;
@@ -17,6 +18,7 @@ const USAGE: &str = "usage:
   verve obligations FILE FUNC                           list a function's proof obligations
   verve compare OLD NEW [FUNC] [--json]                 how contracts changed; without FUNC, all of OLD's
   verve report OLD NEW [--json]                         change report: contracts, callers, behavior, proofs
+  verve mutants FILE FUNC [--json]                      break FUNC's code; list changes its contract misses
   verve learn [TOPIC]                                   print the language card";
 
 const CARD: &str = include_str!("../docs/card.md");
@@ -39,6 +41,7 @@ fn main() {
         ["run", file, func, rest @ ..] => cmd_run(file, func, rest),
         ["holes", file] => cmd_holes(file, flag("--json")),
         ["obligations", file, func] => cmd_obligations(file, func),
+        ["mutants", file, func] => mutants::cmd_mutants(file, func, flag("--json")),
         ["report", old, new] => compare::cmd_report(old, new, flag("--json")),
         ["compare", old, new] => compare::cmd_compare(old, new, None, flag("--json")),
         ["compare", old, new, func] => compare::cmd_compare(old, new, Some(func), flag("--json")),
@@ -314,28 +317,7 @@ pub(crate) fn check_program(src: &str, p: &Program, tools: &prove::Tools) -> Rep
             r.func_status.push((f.name.clone(), "hole".into()));
             continue;
         }
-        let mut worst = "proven";
-        for o in &vcs.obligations {
-            let d = obligation(src, p, f, o, &vcs, tools);
-            let s = d["status"].as_str().unwrap();
-            if rank(s) > rank(worst) {
-                worst = match s {
-                    "disproven" => "disproven",
-                    "vacuous" => "vacuous",
-                    "unsupported" => "unsupported",
-                    _ => "unknown",
-                };
-            }
-            if !(matches!(o.kind, Kind::Vacuity | Kind::Premise(_)) && s == "ok") {
-                r.obligations.push(d);
-            }
-        }
-        if worst == "disproven"
-            && let Some(d) = inconsistency(p, f, &r.obligations, tools)
-        {
-            r.obligations.push(d);
-            worst = "inconsistent";
-        }
+        let worst = check_func(src, p, f, &vcs, tools, &mut r.obligations);
         r.func_status.push((f.name.clone(), worst.into()));
     }
     // A fully proven function that calls unfinished or unproven code is only conditional.
@@ -359,6 +341,41 @@ pub(crate) fn check_program(src: &str, p: &Program, tools: &prove::Tools) -> Rep
         }
     }
     r
+}
+
+/// Check one function's obligations (it has no holes), appending their reports to `out`.
+/// Returns the function's status.
+pub(crate) fn check_func(
+    src: &str,
+    p: &Program,
+    f: &Func,
+    vcs: &vc::FuncVcs,
+    tools: &prove::Tools,
+    out: &mut Vec<Value>,
+) -> &'static str {
+    let mut worst = "proven";
+    for o in &vcs.obligations {
+        let d = obligation(src, p, f, o, vcs, tools);
+        let s = d["status"].as_str().unwrap();
+        if rank(s) > rank(worst) {
+            worst = match s {
+                "disproven" => "disproven",
+                "vacuous" => "vacuous",
+                "unsupported" => "unsupported",
+                _ => "unknown",
+            };
+        }
+        if !(matches!(o.kind, Kind::Vacuity | Kind::Premise(_)) && s == "ok") {
+            out.push(d);
+        }
+    }
+    if worst == "disproven"
+        && let Some(d) = inconsistency(p, f, out, tools)
+    {
+        out.push(d);
+        worst = "inconsistent";
+    }
+    worst
 }
 
 /// After an `ensures` disproof with replayed inputs, check whether *any* result could meet

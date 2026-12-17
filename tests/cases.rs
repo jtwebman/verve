@@ -1060,3 +1060,48 @@ fn change_report() {
     let (code, r) = run_report("old.vv", "old.vv");
     assert_eq!((code, &r["ok"]), (Some(0), &json!(true)), "{r:#}");
 }
+
+/// `verve mutants`: the full withdraw contract kills every one-spot change to the code; the
+/// floor-only contract (demo step 2) lets a changed comparison through, pointing at the
+/// missing "accept when covered" rule.
+#[test]
+fn mutants_point_at_missing_rules() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let run = |file: &str, func: &str| {
+        let out = Command::new(BIN)
+            .arg("mutants")
+            .arg(root.join(file))
+            .args([func, "--json"])
+            .env("VERVE_EVIDENCE", scratch("mutants-cmd"))
+            .output()
+            .unwrap();
+        let r: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+        (out.status.code(), r)
+    };
+    let (code, r) = run("examples/withdraw.vv", "withdraw");
+    assert_eq!((code, &r["not_killed"]), (Some(0), &json!(0)), "{r:#}");
+    assert!(r["mutants"].as_u64().unwrap() >= 10, "{r:#}");
+
+    let (code, r) = run("tests/demo/step2_floor_only.vv", "withdraw");
+    assert_eq!(code, Some(1), "{r:#}");
+    let survivors: Vec<&Value> = r["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["outcome"] == "survived")
+        .collect();
+    assert_eq!(survivors.len(), 1, "{r:#}");
+    assert_eq!(survivors[0]["change"], "<= -> <");
+    assert_eq!(survivors[0]["at"], "amount <= balance");
+
+    // A function resting on a broken callee is only conditional: no mutants.
+    let (code, _) = run("tests/mutants/edges.vv", "f");
+    assert_eq!(code, Some(2));
+    // A constant at the edge of i64 is only nudged inward.
+    let (_, r) = run("tests/mutants/edges.vv", "big");
+    assert_eq!(r["mutants"], 1, "{r:#}");
+    assert_eq!(
+        r["results"][0]["change"],
+        "9223372036854775807 -> 9223372036854775806"
+    );
+}
