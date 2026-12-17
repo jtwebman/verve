@@ -87,6 +87,8 @@ struct Gen<'a> {
     /// and each call's result range and contract. A goal may assume only the facts from before it.
     ran: Vec<String>,
     holes: Vec<Hole>,
+    /// `let`s in scope at the current point, innermost last.
+    lets: Vec<(String, Ty)>,
     fresh: usize,
     nonlinear: bool,
 }
@@ -144,7 +146,12 @@ impl Gen<'_> {
             ExprKind::Result => env["result"].clone(),
             ExprKind::Hole => {
                 let ty = e.ty.clone().unwrap();
-                let in_scope = f.params.to_vec();
+                // Parameters, then the `let`s around the hole; a `let` hides an outer name.
+                let mut in_scope: Vec<(String, Ty)> = Vec::new();
+                for (n, t) in f.params.iter().chain(&self.lets) {
+                    in_scope.retain(|(m, _)| m != n);
+                    in_scope.push((n.clone(), t.clone()));
+                }
                 self.holes.push(Hole {
                     func: f.name.clone(),
                     lo: e.lo,
@@ -258,12 +265,16 @@ impl Gen<'_> {
             }
             ExprKind::Block(lets, body) => {
                 let mut env = env.clone();
+                let outer = self.lets.len();
                 for l in lets {
                     let v = self.tr(f, &l.value, &env, pc, code);
                     let v = self.define(&format!("let_{}", l.name), &l.ty, &v);
                     env.insert(l.name.clone(), v);
+                    self.lets.push((l.name.clone(), l.ty.clone()));
                 }
-                self.tr(f, body, &env, pc, code)
+                let r = self.tr(f, body, &env, pc, code);
+                self.lets.truncate(outer);
+                r
             }
         }
     }
@@ -327,6 +338,7 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
         goals: vec![],
         ran: vec![],
         holes: vec![],
+        lets: vec![],
         fresh: 0,
         nonlinear: false,
     };

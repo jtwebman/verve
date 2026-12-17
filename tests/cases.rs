@@ -407,3 +407,29 @@ fn vacuity_rejects_out_of_range_models() {
         .expect("vacuity check must be reported once it isn't ok");
     assert!(vac["status"] == "unknown", "{vac}");
 }
+
+/// A hole lists everything it can use: parameters and the `let`s around it, innermost winning.
+#[test]
+fn holes_list_lets_in_scope() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cases/hole_scope.vv");
+    let out = Command::new(BIN)
+        .args(["holes", file.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    let holes: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        holes[0]["in_scope"],
+        serde_json::json!(["x: i64", "y: bool", "z: i64"])
+    );
+}
+
+/// Nested pairs parse on the command line (the comma split respects parentheses).
+#[test]
+fn run_accepts_nested_pairs() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cases/nested_pair.vv");
+    let out = Command::new(BIN)
+        .args(["run", file.to_str().unwrap(), "f", "((41, 2), true)"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42");
+}

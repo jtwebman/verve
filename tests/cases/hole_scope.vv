@@ -1,0 +1,6 @@
+// expect: f=hole
+fn f(x: i64, y: i64) -> i64 {
+    let y: bool = x > 0;
+    let z: i64 = x + 1;
+    if y { todo } else { z }
+}
