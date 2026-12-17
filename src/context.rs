@@ -214,6 +214,11 @@ fn gather(src: &str, p: &Program, f: &Func) -> Vec<Item> {
             if let Some(m) = o.get("message").and_then(|m| m.as_str()) {
                 line += &format!(" ({m})");
             }
+            for k in ["conflict", "conflict_unknown"] {
+                if let Some(c) = o.get(k) {
+                    line += &format!(" {k} {c}");
+                }
+            }
             items.push(("open", o["obligation"].as_str().unwrap_or("?").into(), line));
         }
     } else {

@@ -1241,15 +1241,17 @@ fn context_within_budget() {
     )
     .unwrap();
     let ctx = |func: &str, budget: &str| {
-        Command::new(BIN)
+        let out = Command::new(BIN)
             .arg("context")
             .arg(&file2)
             .args([func, budget])
             .env("VERVE_EVIDENCE", &tmp)
             .output()
-            .unwrap()
-            .stdout
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        out.stdout
     };
+
     let text = String::from_utf8(ctx("f", "--budget=4000")).unwrap();
     assert!(
         text.contains("fails inside `g`") && !text.contains("42 / 0"),
@@ -1289,6 +1291,17 @@ fn context_within_budget() {
     let out = String::from_utf8(ctx("f", "--budget=23")).unwrap();
     assert!(
         out.len().div_ceil(4) <= 23 && !out.contains("over budget"),
+        "{out}"
+    );
+    // An inconsistent contract's entry names the conflicting clauses.
+    std::fs::write(
+        &file2,
+        "fn f(x: i64) -> i64\n    ensures a: result == 1\n    ensures b: result == 2\n{ 1 }\n",
+    )
+    .unwrap();
+    let out = String::from_utf8(ctx("f", "--budget=4000")).unwrap();
+    assert!(
+        out.contains(r#"conflict ["ensures.a","ensures.b"]"#),
         "{out}"
     );
     // A bad budget is a usage error, not the default.
