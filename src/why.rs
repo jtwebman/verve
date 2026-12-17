@@ -34,33 +34,9 @@ pub fn cmd_why(file: &str, name: &str, as_json: bool) -> i32 {
         );
         return 2;
     }
-    // The problem with some groups of facts left out. Line by line: every `assert` but the
-    // last (the claim) has a tag in `o.why`.
-    let lines: Vec<&str> = o.smt.lines().collect();
-    let asserts: Vec<usize> = (0..lines.len())
-        .filter(|&i| lines[i].starts_with("(assert "))
-        .collect();
-    if asserts.len() != o.why.len() + 1 {
-        eprintln!("internal error: facts and their origins are out of step in `{name}`");
-        return 2;
-    }
-    let problem = |drop: &[Why]| -> String {
-        let mut k = 0;
-        let mut out = String::new();
-        for (i, l) in lines.iter().enumerate() {
-            if asserts.contains(&i) {
-                k += 1;
-                if k <= o.why.len() && drop.contains(&o.why[k - 1]) {
-                    continue;
-                }
-            }
-            out += l;
-            out.push('\n');
-        }
-        out
-    };
-    if problem(&[]) != o.smt {
-        eprintln!("internal error: can't rebuild `{name}` from its lines");
+    let asserts = o.smt.lines().filter(|l| l.starts_with("(assert ")).count();
+    if asserts != o.why.len() + 1 || without(&o.smt, &o.why, &[]) != o.smt {
+        eprintln!("internal error: can't rebuild `{name}` from its facts");
         return 2;
     }
 
@@ -75,28 +51,7 @@ pub fn cmd_why(file: &str, name: &str, as_json: bool) -> i32 {
             return 1;
         }
     }
-    let mut groups: Vec<Why> = vec![];
-    for w in &o.why {
-        if *w != Why::Def && !groups.contains(w) {
-            groups.push(*w);
-        }
-    }
-    let (mut dropped, mut needed, mut unsettled) = (vec![], vec![], vec![]);
-    for g in groups {
-        let mut d = dropped.clone();
-        d.push(g);
-        let reduced = problem(&d);
-        match prove::prove(&tools, &reduced) {
-            prove::Outcome::Proven { .. } => dropped = d,
-            // Needed only if our own evaluator confirms the model of the reduced problem.
-            prove::Outcome::Sat(m)
-                if prove::model_satisfies(&reduced, &prove::restrict(&m, &reduced)) =>
-            {
-                needed.push(g)
-            }
-            _ => unsettled.push(g),
-        }
-    }
+    let (needed, unsettled, dropped) = explain(&o.smt, &o.why, |smt| prove::prove(&tools, smt));
 
     let show = |ws: &[Why]| -> Vec<Value> {
         ws.iter()
@@ -154,6 +109,57 @@ pub fn cmd_why(file: &str, name: &str, as_json: bool) -> i32 {
         list(&out["not_needed"]);
     }
     0
+}
+
+/// `smt` without the facts whose tag is in `drop`. Every `assert` but the last (the claim) has
+/// a tag in `tags`, in order.
+fn without(smt: &str, tags: &[Why], drop: &[Why]) -> String {
+    let mut k = 0;
+    let mut out = String::new();
+    for l in smt.lines() {
+        if l.starts_with("(assert ") {
+            k += 1;
+            if k <= tags.len() && drop.contains(&tags[k - 1]) {
+                continue;
+            }
+        }
+        out += l;
+        out.push('\n');
+    }
+    out
+}
+
+/// For a proven `smt`: (needed, unsettled, not needed) groups of facts. Each group is dropped
+/// in turn if the problem without it still has a checked proof. A group is needed only if
+/// the problem without it has a model that our own evaluator confirms; anything else (no
+/// answer, an unsupported proof, a model that doesn't check out) leaves it unsettled.
+fn explain(
+    smt: &str,
+    tags: &[Why],
+    mut prove: impl FnMut(&str) -> prove::Outcome,
+) -> (Vec<Why>, Vec<Why>, Vec<Why>) {
+    let mut groups: Vec<Why> = vec![];
+    for w in tags {
+        if *w != Why::Def && !groups.contains(w) {
+            groups.push(*w);
+        }
+    }
+    let (mut dropped, mut needed, mut unsettled) = (vec![], vec![], vec![]);
+    for g in groups {
+        let mut d = dropped.clone();
+        d.push(g);
+        let reduced = without(smt, tags, &d);
+        match prove(&reduced) {
+            prove::Outcome::Proven { .. } => dropped = d,
+            prove::Outcome::Sat(m)
+                if prove::model_satisfies(&reduced, &prove::restrict(&m, &reduced)) =>
+            {
+                needed.push(g)
+            }
+            _ => unsettled.push(g),
+        }
+    }
+    (needed, unsettled, dropped)
 }
 
 fn word(o: &prove::Outcome) -> String {
@@ -231,5 +237,52 @@ fn describe(src: &str, p: &Program, f: &Func, w: &Why) -> (&'static str, String,
             format!("{}.{}", call(*c, *nth), callee(*c).ensures_name(*i)),
             src[callee(*c).ensures[*i].lo..callee(*c).ensures[*i].hi].into(),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prove::Outcome;
+    use std::collections::HashMap;
+
+    const SMT: &str = "(set-logic QF_LIA)\n(declare-const x Int)\n(assert (>= x 0))\n(assert (>= x 1))\n(assert (not (> x 0)))\n(check-sat)\n";
+    const TAGS: [Why; 2] = [Why::Requires(0), Why::Requires(1)];
+
+    /// A forged model (empty, or one that doesn't meet the reduced problem) and a solver with
+    /// no answer leave a fact unsettled: never needed, never not needed.
+    #[test]
+    fn unconfirmed_answers_stay_unsettled() {
+        assert_eq!(without(SMT, &TAGS, &[]), SMT);
+        let forged = |smt: &str| {
+            if smt == SMT {
+                Outcome::Proven {
+                    cached: true,
+                    proof_bytes: 0,
+                }
+            } else {
+                Outcome::Sat(HashMap::new())
+            }
+        };
+        assert_eq!(explain(SMT, &TAGS, forged), (vec![], TAGS.to_vec(), vec![]));
+        let wrong = |_: &str| Outcome::Sat(HashMap::from([("x".into(), "5".into())]));
+        assert_eq!(explain(SMT, &TAGS, wrong), (vec![], TAGS.to_vec(), vec![]));
+        let silent = |_: &str| Outcome::Unknown("timeout".into());
+        assert_eq!(explain(SMT, &TAGS, silent), (vec![], TAGS.to_vec(), vec![]));
+        // A real model of the reduced problem: x = 0 meets `x >= 0` and `not (x > 0)`.
+        let real = |smt: &str| {
+            if smt.contains("(assert (>= x 1))") {
+                Outcome::Proven {
+                    cached: true,
+                    proof_bytes: 0,
+                }
+            } else {
+                Outcome::Sat(HashMap::from([("x".into(), "0".into())]))
+            }
+        };
+        assert_eq!(
+            explain(SMT, &TAGS, real),
+            (vec![Why::Requires(1)], vec![], vec![Why::Requires(0)])
+        );
     }
 }
