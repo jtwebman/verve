@@ -44,7 +44,7 @@ This is the meaning `verve check`, the interpreter and every backend must agree 
 | `disproven` | A concrete input breaks the obligation. `replayed: true` means the interpreter reproduced it. `replayed: false` means it only follows from the callees' contracts (one is too weak for this use, or a callee breaks its own): the real code passes on that input, and the solver's full model satisfies the exact obligation. |
 | `unknown` | No answer (timeout, no stored evidence with the solver off, or a counterexample that didn't replay). Never treated as a bug or as a proof. |
 | `unsupported` | The solver or checker can't handle this proof (for example, a rewrite rule missing from the trusted rules file). |
-| `vacuous` | No input satisfies `requires`, so every other claim holds trivially. Treated as a failure. |
+| `vacuous` | No input satisfies `requires`, so every other claim holds trivially; or no run makes the premise `A` of an `ensures A ==> B` true, so that clause checks nothing. Treated as a failure. A premise counts as reachable if the interpreter shows a run where it holds, or our own evaluator confirms the solver's full model of the exact problem (when it rests on callee contracts). |
 | `hole` / `conditional` | See above. |
 
 ## Evidence

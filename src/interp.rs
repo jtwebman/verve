@@ -189,12 +189,18 @@ pub fn ensures_holds(
     result: &Val,
     i: usize,
 ) -> Result<bool, Fail> {
-    let mut env: Env = f
-        .params
-        .iter()
-        .map(|(n, _)| n.clone())
-        .zip(args.iter().cloned())
-        .collect();
+    spec_holds(p, f, args, result, &f.ensures[i])
+}
+
+/// Evaluate a contract expression `e` of `f` for the given inputs and result.
+pub fn spec_holds(
+    p: &Program,
+    f: &Func,
+    args: &[Val],
+    result: &Val,
+    e: &Expr,
+) -> Result<bool, Fail> {
+    let mut env = params(f, args);
     env.insert("result".into(), result.clone());
-    Ok(eval(p, &f.ensures[i], &env, Mode::Spec)? == Val::Bool(true))
+    Ok(eval(p, e, &env, Mode::Spec)? == Val::Bool(true))
 }

@@ -34,6 +34,8 @@ pub enum Kind {
     Ensures(usize),
     /// An executed arithmetic operation stays in i64.
     Range,
+    /// The premise `A` of `ensures` clause i, `A ==> B`, holds on some run (expect sat).
+    Premise(usize),
     /// A call meets the callee's `requires` clause i.
     CallPre(String, usize),
 }
@@ -361,11 +363,17 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
 
     let body = g.tr(f, &f.body, &env, &[], true);
     env.insert("result".into(), body);
+    let mut premises = vec![];
     for (i, q) in f.ensures.iter().enumerate() {
         let t = g.tr(f, q, &env, &[], false).s().to_string();
         // `ensures` is about normal returns, so every op the body ran stayed in range.
         g.goals
             .push((Kind::Ensures(i), q.lo, q.hi, vec![], t, usize::MAX));
+        // `A ==> B` checks nothing if no run makes `A` true.
+        if let ExprKind::Binary(BinOp::Implies, a, _) = &q.kind {
+            let t = g.tr(f, a, &env, &[], false).s().to_string();
+            premises.push((i, a.lo, a.hi, t));
+        }
     }
 
     let logic = if g.nonlinear { "QF_NIA" } else { "QF_LIA" };
@@ -397,7 +405,7 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
                 format!("{}.range[{}]", f.name, ranges - 1)
             }
             Kind::CallPre(c, i) => format!("{}.call({c}).requires[{i}]", f.name),
-            Kind::Vacuity => unreachable!(),
+            Kind::Vacuity | Kind::Premise(_) => unreachable!(),
         };
         let claim = if pc.is_empty() {
             goal
@@ -416,6 +424,17 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
             lo,
             hi,
             smt,
+        });
+    }
+    let all: String = g.ran.iter().map(|r| format!("(assert {r})\n")).collect();
+    for (i, lo, hi, t) in premises {
+        obligations.push(Obligation {
+            func: f.name.clone(),
+            name: format!("{}.ensures[{i}].premise", f.name),
+            kind: Kind::Premise(i),
+            lo,
+            hi,
+            smt: format!("{pre}{all}(assert {t})\n(check-sat)\n"),
         });
     }
     let mut callees = Vec::new();

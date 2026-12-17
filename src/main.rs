@@ -6,7 +6,7 @@ mod vc;
 
 use interp::{Fail, Val};
 use serde_json::{Value, json};
-use syntax::{Func, Program, Ty, line_col};
+use syntax::{ExprKind, Func, Program, Ty, line_col};
 use vc::Kind;
 
 const USAGE: &str = "usage:
@@ -310,7 +310,7 @@ fn check_program(src: &str, p: &Program, tools: &prove::Tools) -> Report {
                     _ => "unknown",
                 };
             }
-            if !(o.kind == Kind::Vacuity && s == "ok") {
+            if !(matches!(o.kind, Kind::Vacuity | Kind::Premise(_)) && s == "ok") {
                 r.obligations.push(d);
             }
         }
@@ -373,6 +373,37 @@ fn obligation(
                 "message",
                 json!("no input satisfies `requires`, so every other claim is trivially true"),
             );
+        }
+        (prove::Outcome::Proven { .. }, Kind::Premise(_)) => {
+            set(&mut d, "status", json!("vacuous"));
+            set(
+                &mut d,
+                "message",
+                json!("no run makes this premise true, so its `ensures` checks nothing"),
+            );
+        }
+        (prove::Outcome::Sat(model), Kind::Premise(i)) => {
+            // Some run makes the premise true: confirmed by the interpreter, or (when it rests on
+            // callee contracts) by our own evaluation of the exact obligation. Never the solver's word.
+            let model = prove::restrict(&model, &o.smt);
+            let args = model_args(f, &model);
+            let ExprKind::Binary(_, premise, _) = &f.ensures[*i].kind else {
+                unreachable!("premise obligations come from `A ==> B`")
+            };
+            let replayed = all_i64(&args)
+                && matches!(interp::run(p, f, &args), Ok(Some(res))
+                    if interp::spec_holds(p, f, &args, &res, premise) == Ok(true));
+            let ok = replayed || (all_i64(&args) && prove::model_satisfies(&o.smt, &model));
+            set(&mut d, "status", json!(if ok { "ok" } else { "unknown" }));
+            if !ok {
+                set(
+                    &mut d,
+                    "message",
+                    json!(
+                        "solver's example run doesn't make the premise true (possible verifier bug)"
+                    ),
+                );
+            }
         }
         (prove::Outcome::Sat(model), Kind::Vacuity) => {
             let model = prove::restrict(&model, &o.smt);

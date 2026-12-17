@@ -1,0 +1,18 @@
+// expect: f=vacuous g=proven three=proven h=proven
+fn f(x: i64) -> i64
+    requires x >= 0 && x <= 10
+    ensures result > 100 ==> result == 7
+{ x }
+
+fn g(x: i64) -> i64
+    requires x >= 0 && x <= 10
+    ensures result > 5 ==> x > 5
+{ x }
+
+fn three() -> i64
+    ensures result >= 0 && result <= 10
+{ 3 }
+
+fn h() -> i64
+    ensures result == 7 ==> result > 0
+{ three() }
