@@ -62,7 +62,7 @@ Exit (from `plan.md`): the overdraft demo runs end to end with change reports an
 - [x] Clause labels (optional at first): `ensures name: expr` (and `requires`), so every obligation has a stable name (`withdraw.ensures.accept_within_limit`) that survives edits and reordering.
 - [ ] Labels required on every `requires` and `ensures` clause (decided 2026-12-17): in M4 the label is how text maps back to the rule's stable ID.
 - [ ] Naming (decided 2026-12-17): camelCase for functions, parameters, `let` names and labels; PascalCase for types. `verve check` rejects `_` in names and suggests the camelCase form. Rename examples, tests, demo and card.
-- [ ] Demo: drop `withdraw`'s `start_ok` requires (no proof of withdraw needs it; it only burdens callers). A function may still have such a rule.
+- [ ] Demo: drop `start_ok` from the final overdraft `withdraw` (none of its proofs needs it; it only burdens callers). The floor-only versions need it for their minimum-balance guarantees, so they keep it. A function may still have such a rule.
 - [x] `verve compare OLD NEW FUNC`: compare two versions of a function's contract on the inputs both allow. Per clause: kept, stronger or weaker, each with a checked proof or a replayed example. List inputs the new `requires` newly allows or rejects, with an example each.
 - [x] The seven broken withdrawals and the control from `plan.md` (`tests/spec/`, test `spec_catches_seven_broken_withdrawals`).
 - [x] Spec mutation testing (general, `verve mutants`): `verve mutants FILE FUNC` makes small broken variants of the body (flip a comparison, off-by-one constants, swap branches, drop an update) and reports any the contract fails to catch, as a hint that a rule is missing.
@@ -90,3 +90,8 @@ Decided 2026-12-17:
 - [ ] Facts stored once by hash; problems built on demand (see Obligation size).
 - [ ] `history` (from M3).
 - Later (M6, with structs and enums): Elixir-style clauses with guards, with a proof that every input matches a clause.
+
+## M6 notes (decided direction, 2026-12-17)
+
+- Out of memory: no proof can promise the machine has memory, so allocation is visible. A function that allocates declares it (`needs alloc`); each allocation returns ok or out-of-memory and the checker makes the caller handle both. Nothing is thrown. M8 resource bounds prove how much a request can allocate, so a program can reserve it up front and a bounded path can't fail partway.
+- Stack: recursion stays banned and loops don't grow the stack, so the maximum stack size stays computable before the program runs.
