@@ -1722,6 +1722,8 @@ fn examples_show_the_edges() {
          fn useinc(x: i64) -> bool\n    requires x < 500\n{ inc(x) >= 10 }\n\
          fn inc2(n: i64) -> i64\n    ensures result == n + 1\n{ n + 1 }\n\
          fn useinc2(x: i64) -> bool\n{ inc2(x) > 0 || true }\n\
+         fn weak(n: i64) -> i64\n    ensures result >= 0\n{ 0 }\n\
+         fn useweak(x: i64) -> bool\n{ weak(x) == 5 }\n\
          fn only77(n: i64) -> i64\n    requires n == 77\n{ n }\n\
          fn use77(x: i64, y: i64) -> bool\n{ let z: i64 = only77(x); y == 3 }\n\
          fn fee(amount: i64) -> i64\n    requires amount >= 0 && amount < 1000000\n    ensures result >= 5\n{ let fee: i64 = amount / 100; if fee >= 5 { fee } else { 5 } }\n\
@@ -1777,6 +1779,10 @@ fn examples_show_the_edges() {
         inc2_rows.contains("x = i64 maximum") && inc2_rows.contains("overflow"),
         "{inc2_rows}"
     );
+    // `weak` promises only result >= 0, so the solver proposes weak(x) == 5; it really
+    // returns 0, so the interpreter refuses every edge of that comparison.
+    let text = ex("useweak").to_string();
+    assert!(!text.contains("edge of `weak(x) == 5`"), "{text}");
     // To reach `y == 3` the solver must pick the one x that `only77` accepts.
     let r = on(&ex("use77"), "y == 3");
     assert_eq!(r["inputs"], json!({"x": 77, "y": 3}), "{r}");
