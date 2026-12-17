@@ -172,14 +172,10 @@ pub fn cmd_impact(file: &str, func: &str, clause: &str, as_json: bool) -> i32 {
                 continue;
             }
             let reduced = without(&o.smt, &o.why, &drop);
-            match prove::prove(&tools, &reduced) {
-                prove::Outcome::Proven { .. } => not_needed.push(o.name),
-                prove::Outcome::Sat(m)
-                    if prove::model_satisfies(&reduced, &prove::restrict(&m, &reduced)) =>
-                {
-                    needed.push(o.name)
-                }
-                _ => unsettled.push(o.name),
+            match settle(&reduced, prove::prove(&tools, &reduced)) {
+                Some(false) => not_needed.push(o.name),
+                Some(true) => needed.push(o.name),
+                None => unsettled.push(o.name),
             }
         }
     }
@@ -252,17 +248,28 @@ fn explain(
         let mut d = dropped.clone();
         d.push(g);
         let reduced = without(smt, tags, &d);
-        match prove(&reduced) {
-            prove::Outcome::Proven { .. } => dropped = d,
-            prove::Outcome::Sat(m)
-                if prove::model_satisfies(&reduced, &prove::restrict(&m, &reduced)) =>
-            {
-                needed.push(g)
-            }
-            _ => unsettled.push(g),
+        match settle(&reduced, prove(&reduced)) {
+            Some(false) => dropped = d,
+            Some(true) => needed.push(g),
+            None => unsettled.push(g),
         }
     }
     (needed, unsettled, dropped)
+}
+
+/// Were the dropped facts needed, given the answer for the `reduced` problem? `Some(false)`:
+/// it still has a checked proof. `Some(true)`: it has a model our own evaluator confirms.
+/// `None`: anything else (no answer, an unsupported proof, a model that doesn't check out).
+fn settle(reduced: &str, outcome: prove::Outcome) -> Option<bool> {
+    match outcome {
+        prove::Outcome::Proven { .. } => Some(false),
+        prove::Outcome::Sat(m)
+            if prove::model_satisfies(reduced, &prove::restrict(&m, reduced)) =>
+        {
+            Some(true)
+        }
+        _ => None,
+    }
 }
 
 fn word(o: &prove::Outcome) -> String {

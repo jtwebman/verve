@@ -1619,6 +1619,24 @@ fn impact_lists_proofs_that_need_a_clause() {
     let (_, r) = impact(&file, "h", "requires.a");
     assert_eq!(r["needed_by"], json!(["f.call(h).requires.b"]), "{r:#}");
     assert_eq!(r["not_needed_by"], json!(["g.call(h).requires.b"]), "{r:#}");
+    // Repeated calls: the clause goes at every call.
+    std::fs::write(
+        &file,
+        "fn h(x: i64) -> i64\n    requires x >= 0 && x < 1000\n    ensures nonneg: result >= 0\n{ x }\n\
+         fn f(x: i64) -> i64\n    requires x >= 0 && x < 1000\n    ensures result >= 0\n{ h(x) + h(x) }\n",
+    )
+    .unwrap();
+    let (_, r) = impact(&file, "h", "ensures.nonneg");
+    assert_eq!(r["needed_by"], json!(["f.ensures[0]"]), "{r:#}");
+    // An ensures clause guarding a later divisor in the same contract.
+    std::fs::write(
+        &file,
+        "fn h(x: i64) -> i64\n{ 1 }\n\
+         fn f(x: i64) -> i64\n    ensures pos: result > 0\n    ensures x / result >= 0 || true\n{ h(x) }\n",
+    )
+    .unwrap();
+    let (_, r) = impact(&file, "f", "ensures.pos");
+    assert_eq!(r["needed_by"], json!(["f.divisor[0]"]), "{r:#}");
     assert_eq!(impact(&file, "h", "ensures.nope").0, Some(2));
     assert_eq!(impact(&file, "nope", "ensures[0]").0, Some(2));
 }
