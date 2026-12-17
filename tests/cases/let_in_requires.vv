@@ -1,5 +1,5 @@
 // expect: f=vacuous
 fn f(n: i64) -> i64
-    requires { let x: i64 = 9223372036854775807 * 9223372036854775807 * 3; x < 0 }
-    ensures result == 42
+    requires r0: { let x: i64 = 9223372036854775807 * 9223372036854775807 * 3; x < 0 }
+    ensures e0: result == 42
 { 0 }

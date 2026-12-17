@@ -4,22 +4,22 @@ type Cents = i64;
 
 fn withdraw(balance: Cents, amount: Cents) -> (bool, Cents)
     requires positive: amount > 0
-    requires start_ok: balance >= -5000
-    ensures within_overdraft: result.1 >= -5000
-    ensures debit_on_accept: result.0 ==> result.1 == balance - amount
-    ensures reject_unchanged: !result.0 ==> result.1 == balance
+    requires startOk: balance >= -5000
+    ensures withinOverdraft: result.1 >= -5000
+    ensures debitOnAccept: result.0 ==> result.1 == balance - amount
+    ensures rejectUnchanged: !result.0 ==> result.1 == balance
 {
     if amount <= balance { (true, balance - amount) } else { (false, balance) }
 }
 
 // Same contract, code that never allows an overdraft. No rule is broken; the verifier reports
-// `vacuous` because `debit_on_accept` never fires, which shows the gap.
-fn reject_all_overdrafts(balance: Cents, amount: Cents) -> (bool, Cents)
+// `vacuous` because `debitOnAccept` never fires, which shows the gap.
+fn rejectAllOverdrafts(balance: Cents, amount: Cents) -> (bool, Cents)
     requires positive: amount > 0
-    requires start_ok: balance >= -5000
-    ensures within_overdraft: result.1 >= -5000
-    ensures debit_on_accept: result.0 ==> result.1 == balance - amount
-    ensures reject_unchanged: !result.0 ==> result.1 == balance
+    requires startOk: balance >= -5000
+    ensures withinOverdraft: result.1 >= -5000
+    ensures debitOnAccept: result.0 ==> result.1 == balance - amount
+    ensures rejectUnchanged: !result.0 ==> result.1 == balance
 {
     (false, balance)
 }

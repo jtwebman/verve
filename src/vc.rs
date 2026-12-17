@@ -1575,7 +1575,9 @@ mod tests {
             .collect();
         let src = format!(
             "fn f(x: i64) -> i64\n{}{{\n    if {guard} {{\n{lets}    a0\n    }} else {{ 0 }}\n}}\n",
-            "    ensures result >= 0 || true\n".repeat(5)
+            (0..5)
+                .map(|i| format!("    ensures e{i}: result >= 0 || true\n"))
+                .collect::<String>()
         );
         // Parsing a long chain needs more stack than a test thread has.
         let bytes = std::thread::Builder::new()
@@ -1602,7 +1604,7 @@ mod tests {
                 .collect::<String>()
         );
         let chain = format!(
-            "fn f(x: i64) -> bool\n    requires {}\n{{ true }}\n",
+            "fn f(x: i64) -> bool\n    requires r0: {}\n{{ true }}\n",
             (0..300)
                 .map(|i| format!("x / 2 == {i}"))
                 .collect::<Vec<_>>()
@@ -1626,8 +1628,8 @@ mod tests {
                         .collect::<String>()
                 );
                 let calls = format!(
-                    "fn h(n: i64) -> i64\n    requires n > 0 && n < 1000\n    ensures result == n + 1\n{{ n + 1 }}\n\
-                     fn f(x: i64) -> bool\n    requires x > 0 && x < 1000\n{{\n{}    true\n}}\n",
+                    "fn h(n: i64) -> i64\n    requires r0: n > 0 && n < 1000\n    ensures e0: result == n + 1\n{{ n + 1 }}\n\
+                     fn f(x: i64) -> bool\n    requires r0: x > 0 && x < 1000\n{{\n{}    true\n}}\n",
                     (0..1000)
                         .map(|i| format!("    let a{i}: bool = h(x) == {i};\n"))
                         .collect::<String>()
@@ -1653,13 +1655,13 @@ mod tests {
     #[test]
     fn contract_division_size() {
         let own = format!(
-            "fn f(x: i64) -> i64\n    requires x >= 0 && x < 10\n    requires {}\n{{ x{} }}\n",
+            "fn f(x: i64) -> i64\n    requires r0: x >= 0 && x < 10\n    requires r1: {}\n{{ x{} }}\n",
             vec!["x / 2 >= 0"; 200].join(" && "),
             " + 0".repeat(200)
         );
         assert!(smt_bytes(&own) < 60_000_000, "{}", smt_bytes(&own));
         let calls = format!(
-            "fn h(x: i64) -> i64\n    requires {}\n{{ x }}\nfn f(x: i64) -> i64\n{{\n{}    x\n}}\n",
+            "fn h(x: i64) -> i64\n    requires r0: {}\n{{ x }}\nfn f(x: i64) -> i64\n{{\n{}    x\n}}\n",
             vec!["1 / 1 == 1"; 100].join(" && "),
             (0..100)
                 .map(|i| format!("    let a{i}: i64 = h(x);\n"))
@@ -1672,7 +1674,7 @@ mod tests {
             e = format!("if x > {i} {{ 1 / 1 + {e} }} else {{ 0 }}");
         }
         let ifs = format!(
-            "fn h(x: i64) -> i64\n    requires {e} >= 0\n{{ x }}\nfn f(x: i64) -> i64\n{{\n{}    x\n}}\n",
+            "fn h(x: i64) -> i64\n    requires r0: {e} >= 0\n{{ x }}\nfn f(x: i64) -> i64\n{{\n{}    x\n}}\n",
             (0..100)
                 .map(|i| format!("    let a{i}: i64 = h(x);\n"))
                 .collect::<String>()
@@ -1686,12 +1688,14 @@ mod tests {
     #[test]
     fn call_premise_named_once() {
         let callee = format!(
-            "fn h(x: i64) -> i64\n    requires {}\n{}{{ x }}\n",
+            "fn h(x: i64) -> i64\n    requires r0: {}\n{}{{ x }}\n",
             vec!["x < 1000"; 100].join(" && "),
-            "    ensures result == x\n".repeat(200)
+            (0..200)
+                .map(|i| format!("    ensures e{i}: result == x\n"))
+                .collect::<String>()
         );
         let src = format!(
-            "{callee}fn f(x: i64) -> i64\n    requires x < 1000\n{{\n{}    x\n}}\n",
+            "{callee}fn f(x: i64) -> i64\n    requires r0: x < 1000\n{{\n{}    x\n}}\n",
             (0..200)
                 .map(|i| format!("    let a{i}: i64 = h(x);\n"))
                 .collect::<String>()

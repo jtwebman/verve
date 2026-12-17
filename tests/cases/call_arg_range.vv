@@ -1,10 +1,10 @@
 // expect: g=proven h=proven caller=disproven caller2=disproven
 fn g(p: (i64, i64)) -> i64
-    ensures p.0 <= 9223372036854775807
+    ensures e0: p.0 <= 9223372036854775807
 { 0 }
 
 fn h(x: i64) -> i64
-    ensures x <= 9223372036854775807
+    ensures e0: x <= 9223372036854775807
 { 0 }
 
 fn caller(x: i64) -> i64 {

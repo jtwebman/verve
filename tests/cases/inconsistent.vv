@@ -1,36 +1,36 @@
-// expect: withdraw=inconsistent ok_but_wrong=disproven later_conflict=inconsistent twice=inconsistent
+// expect: withdraw=inconsistent okButWrong=disproven laterConflict=inconsistent twice=inconsistent
 // plan.md demo step 3: "can't go negative" plus "$0 - $1 must succeed" can't both hold.
 type Cents = i64;
 
 fn withdraw(balance: Cents, amount: Cents) -> (bool, Cents)
-    requires amount > 0
-    requires balance >= 0
-    ensures never_negative: result.1 >= 0
-    ensures one_from_zero: balance == 0 && amount == 1 ==> result.0
-    ensures debit_on_accept: result.0 ==> result.1 == balance - amount
+    requires r0: amount > 0
+    requires r1: balance >= 0
+    ensures neverNegative: result.1 >= 0
+    ensures oneFromZero: balance == 0 && amount == 1 ==> result.0
+    ensures debitOnAccept: result.0 ==> result.1 == balance - amount
 {
     if amount <= balance { (true, balance - amount) } else { (false, balance) }
 }
 
 // A plain bug under a consistent contract stays `disproven`.
-fn ok_but_wrong(x: i64) -> i64
-    requires x >= 0 && x <= 100
-    ensures result == x + 1
+fn okButWrong(x: i64) -> i64
+    requires r0: x >= 0 && x <= 100
+    ensures e0: result == x + 1
 {
     x
 }
 
 // The first disproof (x = 0, clause 0) has a valid result; only x = 1 (clause 1) conflicts.
-fn later_conflict(x: i64) -> i64
-    requires x == 0 || x == 1
-    ensures x == 0 ==> result == 5
-    ensures x == 1 ==> result > 0 && result < 0
+fn laterConflict(x: i64) -> i64
+    requires r0: x == 0 || x == 1
+    ensures e0: x == 0 ==> result == 5
+    ensures e1: x == 1 ==> result > 0 && result < 0
 { 0 }
 
 // Duplicated rules: dropping one copy of `result == 1` doesn't help, so only the lone
 // opposite clause is listed.
 fn twice(x: i64) -> i64
-    ensures result == 1
-    ensures result == 1
-    ensures result == 2
+    ensures e0: result == 1
+    ensures e1: result == 1
+    ensures e2: result == 2
 { 1 }

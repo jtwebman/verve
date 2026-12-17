@@ -125,37 +125,29 @@ fn withdraw_mutants_are_caught() {
             .unwrap();
     let mutants = [
         (
-            "reject_at_floor",
+            "rejectAtFloor",
             "balance >= amount - 5000",
             "balance > amount - 5000",
         ),
+        ("alwaysAccept", "if balance >= amount - 5000 {", "if true {"),
         (
-            "always_accept",
-            "if balance >= amount - 5000 {",
-            "if true {",
-        ),
-        (
-            "always_reject",
+            "alwaysReject",
             "if balance >= amount - 5000 {",
             "if false {",
         ),
         (
-            "extra_cent",
+            "extraCent",
             "(true, balance - amount)",
             "(true, balance - amount - 1)",
         ),
+        ("changeOnReject", "(false, balance)", "(false, balance - 1)"),
         (
-            "change_on_reject",
-            "(false, balance)",
-            "(false, balance - 1)",
-        ),
-        (
-            "accept_no_debit",
+            "acceptNoDebit",
             "(true, balance - amount)",
             "(true, balance)",
         ),
         (
-            "debit_twice",
+            "debitTwice",
             "(true, balance - amount)",
             "(true, balance - amount - amount)",
         ),
@@ -177,7 +169,7 @@ fn withdraw_mutants_are_caught() {
     // Control: without the exact-debit rule, "accept without debiting" verifies. So the test can fail.
     let weak = good
         .replacen(
-            "    ensures result.0 ==> result.1 == balance - amount\n",
+            "    ensures exactDebit: result.0 ==> result.1 == balance - amount\n",
             "",
             1,
         )
@@ -402,7 +394,7 @@ fn vacuity_rejects_out_of_range_models() {
     let file = dir.join("f.vv");
     std::fs::write(
         &file,
-        "fn f(p: (i64, i64)) -> i64\n    requires p.0 > 5\n{ 0 }\n",
+        "fn f(p: (i64, i64)) -> i64\n    requires r0: p.0 > 5\n{ 0 }\n",
     )
     .unwrap();
     let ev = dir.join("ev");
@@ -471,7 +463,7 @@ fn forged_premise_models_are_rejected() {
     let file = dir.join("g.vv");
     std::fs::write(
         &file,
-        "fn g(x: i64) -> i64\n    ensures result > 5 ==> x > 5\n{ x }\n",
+        "fn g(x: i64) -> i64\n    ensures e0: result > 5 ==> x > 5\n{ x }\n",
     )
     .unwrap();
     let ev = dir.join("ev");
@@ -489,7 +481,7 @@ fn forged_premise_models_are_rejected() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|o| o["obligation"] == "g.ensures[0].premise")
+        .find(|o| o["obligation"] == "g.ensures.e0.premise")
         .expect("the premise check must be reported once it isn't ok");
     assert_eq!(premise["status"], "unknown", "{premise}");
 }
@@ -508,14 +500,14 @@ fn labels_name_obligations() {
             .unwrap_or_else(|| panic!("missing {name}: {r:#}"))["status"]
             .clone()
     };
-    assert_eq!(status("withdraw.ensures.accept_within_limit"), "proven");
-    assert_eq!(status("withdraw.ensures.reject_unchanged"), "proven");
+    assert_eq!(status("withdraw.ensures.acceptWithinLimit"), "proven");
+    assert_eq!(status("withdraw.ensures.rejectUnchanged"), "proven");
     assert_eq!(
         status("caller.call(withdraw).requires.positive"),
         "disproven"
     );
     // With amount = 0 the call already stops at `positive`, so `floor_ok` can't be broken.
-    assert_eq!(status("caller.call(withdraw).requires.floor_ok"), "proven");
+    assert_eq!(status("caller.call(withdraw).requires.floorOk"), "proven");
 }
 
 /// A `requires` fact from a call on one branch must not help the other branch, and repeated
@@ -533,8 +525,8 @@ fn call_facts_stay_on_their_branch() {
             .unwrap_or_else(|| panic!("missing {name}: {r:#}"))["status"]
             .clone()
     };
-    assert_eq!(status("f.call(need_pos).requires[0]"), "proven");
-    assert_eq!(status("f.call(need_pos)#2.requires[0]"), "disproven");
+    assert_eq!(status("f.call(needPos).requires.r0"), "proven");
+    assert_eq!(status("f.call(needPos)#2.requires.r0"), "disproven");
 }
 
 /// `verve compare`: the overdraft change from plan.md's first demo. Every claim is either a
@@ -564,23 +556,23 @@ fn compare_overdraft_change() {
             .unwrap_or_else(|| panic!("missing {name}"))
             .clone()
     };
-    let lost = clause("old_guarantees", "ensures.never_negative");
+    let lost = clause("old_guarantees", "ensures.neverNegative");
     assert_eq!(lost["status"], "weakened");
     assert!(lost["result"][1].as_i64().unwrap() < 0, "{lost}");
     assert_eq!(
-        clause("old_guarantees", "ensures.reject_unchanged")["status"],
+        clause("old_guarantees", "ensures.rejectUnchanged")["status"],
         "kept"
     );
     assert_eq!(
-        clause("old_guarantees", "ensures.accept_exactly_when_covered")["status"],
+        clause("old_guarantees", "ensures.acceptExactlyWhenCovered")["status"],
         "weakened"
     );
     assert_eq!(
-        clause("new_guarantees", "ensures.debit_on_accept")["status"],
+        clause("new_guarantees", "ensures.debitOnAccept")["status"],
         "already_implied"
     );
     assert_eq!(
-        clause("new_guarantees", "ensures.accept_exactly_within_limit")["status"],
+        clause("new_guarantees", "ensures.acceptExactlyWithinLimit")["status"],
         "new"
     );
 
@@ -623,10 +615,9 @@ fn compare_json(old: &str, new: &str, func: &str, ev: &Path) -> (i32, Value) {
 /// Narrower inputs are a weakening for callers; adding a guarantee is a strengthening.
 #[test]
 fn compare_narrower_and_stronger() {
-    let base = "fn f(x: i64) -> i64\n    requires x >= 0\n    ensures result >= 0\n{ x }\n";
-    let narrower =
-        "fn f(x: i64) -> i64\n    requires x >= 0 && x <= 10\n    ensures result >= 0\n{ x }\n";
-    let stronger = "fn f(x: i64) -> i64\n    requires x >= 0\n    ensures result >= 0\n    ensures result == x\n{ x }\n";
+    let base = "fn f(x: i64) -> i64\n    requires r0: x >= 0\n    ensures e0: result >= 0\n{ x }\n";
+    let narrower = "fn f(x: i64) -> i64\n    requires r0: x >= 0 && x <= 10\n    ensures e0: result >= 0\n{ x }\n";
+    let stronger = "fn f(x: i64) -> i64\n    requires r0: x >= 0\n    ensures e0: result >= 0\n    ensures e1: result == x\n{ x }\n";
     let (code, r) = compare_json(base, narrower, "f", &scratch("narrow"));
     assert_eq!(
         (code, r["verdict"].as_str()),
@@ -644,7 +635,8 @@ fn compare_narrower_and_stronger() {
     assert_eq!(r["new_guarantees"][1]["status"], "new");
     // A differently worded clause the old ones imply is "already_implied", and a stronger old
     // clause dropped for a weaker new one is "weakened".
-    let looser = "fn f(x: i64) -> i64\n    requires x >= 0\n    ensures result >= -1\n{ x }\n";
+    let looser =
+        "fn f(x: i64) -> i64\n    requires r0: x >= 0\n    ensures e0: result >= -1\n{ x }\n";
     let (code, r) = compare_json(base, looser, "f", &scratch("looser"));
     assert_eq!(
         (code, r["verdict"].as_str()),
@@ -698,13 +690,13 @@ fn spec_catches_seven_broken_withdrawals() {
     };
     assert_eq!(func("withdraw"), "proven", "{r:#}");
     for m in [
-        "always_accept",
-        "always_reject",
-        "reject_at_floor",
-        "extra_cent",
-        "change_on_reject",
-        "accept_no_debit",
-        "debit_twice",
+        "alwaysAccept",
+        "alwaysReject",
+        "rejectAtFloor",
+        "extraCent",
+        "changeOnReject",
+        "acceptNoDebit",
+        "debitTwice",
     ] {
         let caught = obls.iter().any(|o| {
             let name = o["obligation"].as_str().unwrap();
@@ -723,11 +715,11 @@ fn spec_catches_seven_broken_withdrawals() {
 /// function or a changed signature counts as weakened.
 #[test]
 fn compare_whole_file() {
-    let old = "fn f(x: i64) -> i64\n    ensures result == x\n{ x }\n\
-               fn g(x: i64) -> i64\n    ensures result >= x\n{ x }\n\
+    let old = "fn f(x: i64) -> i64\n    ensures e0: result == x\n{ x }\n\
+               fn g(x: i64) -> i64\n    ensures e0: result >= x\n{ x }\n\
                fn h(x: i64) -> i64 { x }\n";
-    let same = "fn f(x: i64) -> i64\n    ensures result == x\n{ x }\n\
-                fn g(y: i64) -> i64\n    ensures result >= y\n    ensures result == y\n{ y }\n\
+    let same = "fn f(x: i64) -> i64\n    ensures e0: result == x\n{ x }\n\
+                fn g(y: i64) -> i64\n    ensures e0: result >= y\n    ensures e1: result == y\n{ y }\n\
                 fn h(x: i64) -> i64 { x }\n\
                 fn extra(x: i64) -> i64 { x }\n";
     let (code, r) = compare_json(old, same, "", &scratch("whole-ok"));
@@ -736,7 +728,7 @@ fn compare_whole_file() {
     assert_eq!(r["functions"][1]["verdict"], "strengthened");
 
     let broken = "fn f(x: i64) -> bool { true }\n\
-                  fn g(x: i64) -> i64\n    ensures result >= x\n{ x }\n";
+                  fn g(x: i64) -> i64\n    ensures e0: result >= x\n{ x }\n";
     let (code, r) = compare_json(old, broken, "", &scratch("whole-bad"));
     assert_eq!((code, &r["ok"]), (1, &json!(false)), "{r:#}");
     let verdict = |i: usize| r["functions"][i]["verdict"].clone();
@@ -766,9 +758,9 @@ fn inconsistent_contract_names_the_conflict() {
     assert_eq!(
         d["conflict"],
         json!([
-            "ensures.never_negative",
-            "ensures.one_from_zero",
-            "ensures.debit_on_accept"
+            "ensures.neverNegative",
+            "ensures.oneFromZero",
+            "ensures.debitOnAccept"
         ])
     );
     let entry = |name: &str| {
@@ -782,13 +774,13 @@ fn inconsistent_contract_names_the_conflict() {
     };
     // Not only the first counterexample is tried: x = 0 has a valid result, x = 1 doesn't.
     assert_eq!(
-        entry("later_conflict.consistency")["inputs"],
+        entry("laterConflict.consistency")["inputs"],
         json!({"x": 1})
     );
     // Dropping one of two identical clauses doesn't help, so only the lone opposite is listed.
     assert_eq!(
         entry("twice.consistency")["conflict"],
-        json!(["ensures[2]"])
+        json!(["ensures.e2"])
     );
     assert_eq!(entry("twice.consistency")["conflict_unknown"], json!([]));
 
@@ -820,7 +812,7 @@ fn inconsistent_contract_names_the_conflict() {
     assert_eq!(twice["conflict"], json!([]), "{twice:#}");
     assert_eq!(
         twice["conflict_unknown"],
-        json!(["ensures[2]"]),
+        json!(["ensures.e2"]),
         "{twice:#}"
     );
     // A plain code bug under a consistent contract gets no consistency entry.
@@ -829,7 +821,7 @@ fn inconsistent_contract_names_the_conflict() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|o| o["obligation"] == "ok_but_wrong.consistency")
+            .any(|o| o["obligation"] == "okButWrong.consistency")
     );
 }
 
@@ -883,7 +875,7 @@ fn overdraft_demo_end_to_end() {
         funcs(&r)
             == vec![
                 ("withdraw".into(), "proven".into()),
-                ("reject_all_overdrafts".into(), "vacuous".into())
+                ("rejectAllOverdrafts".into(), "vacuous".into())
             ],
         "{r:#}"
     );
@@ -908,9 +900,9 @@ fn overdraft_demo_end_to_end() {
     assert_eq!(
         consistency["conflict"],
         json!([
-            "ensures.debit_on_accept",
-            "ensures.never_negative",
-            "ensures.one_dollar_from_zero"
+            "ensures.debitOnAccept",
+            "ensures.neverNegative",
+            "ensures.oneDollarFromZero"
         ])
     );
     assert_eq!(consistency["conflict_unknown"], json!([]));
@@ -979,7 +971,7 @@ fn change_report() {
     assert_eq!(
         r["affected_callers"],
         json!([{
-            "function": "take_ten",
+            "function": "takeTen",
             "calls": [{"callee": "withdraw", "verdict": "weakened"}],
             "status": "vacuous"
         }])
@@ -1001,8 +993,9 @@ fn change_report() {
     // NEW has an unfinished body: not ok, and the hole is listed. An example the new
     // `requires` allows runs into the hole and says "unfinished".
     let tmp = scratch("report-hole");
-    let old = "fn f(x: i64) -> i64\n    requires x >= 0\n    ensures result >= 0\n{ x }\n";
-    let new = "fn f(x: i64) -> i64\n    requires x >= 0\n    ensures result >= 1\n{ todo }\n";
+    let old = "fn f(x: i64) -> i64\n    requires r0: x >= 0\n    ensures e0: result >= 0\n{ x }\n";
+    let new =
+        "fn f(x: i64) -> i64\n    requires r0: x >= 0\n    ensures e0: result >= 1\n{ todo }\n";
     std::fs::write(tmp.join("old.vv"), old).unwrap();
     std::fs::write(tmp.join("new.vv"), new).unwrap();
     let run_report = |a: &str, b: &str| {
@@ -1025,12 +1018,12 @@ fn change_report() {
     // Same contract, broken body: the checker's counterexample shows up as behavior.
     std::fs::write(
         tmp.join("zero.vv"),
-        "fn f(x: i64) -> i64\n    requires x >= 0\n    ensures result >= 0\n    ensures result == x\n{ 0 }\n",
+        "fn f(x: i64) -> i64\n    requires r0: x >= 0\n    ensures e0: result >= 0\n    ensures e1: result == x\n{ 0 }\n",
     )
     .unwrap();
     std::fs::write(
         tmp.join("ident.vv"),
-        "fn f(x: i64) -> i64\n    requires x >= 0\n    ensures result >= 0\n    ensures result == x\n{ x }\n",
+        "fn f(x: i64) -> i64\n    requires r0: x >= 0\n    ensures e0: result >= 0\n    ensures e1: result == x\n{ x }\n",
     )
     .unwrap();
     let (code, r) = run_report("ident.vv", "zero.vv");
@@ -1042,12 +1035,12 @@ fn change_report() {
     // A changed parameter type: no cross-version replay (it would mix types), no crash.
     std::fs::write(
         tmp.join("int.vv"),
-        "fn f(x: i64) -> bool\n    ensures result == (x > 0)\n{ x > 0 }\n",
+        "fn f(x: i64) -> bool\n    ensures e0: result == (x > 0)\n{ x > 0 }\n",
     )
     .unwrap();
     std::fs::write(
         tmp.join("bool.vv"),
-        "fn f(x: bool) -> bool\n    ensures result == !x\n{ x }\n",
+        "fn f(x: bool) -> bool\n    ensures e0: result == !x\n{ x }\n",
     )
     .unwrap();
     let (code, r) = run_report("int.vv", "bool.vv");
@@ -1058,13 +1051,13 @@ fn change_report() {
     // A caller that now uses a newly added helper is listed as affected.
     std::fs::write(
         tmp.join("plain.vv"),
-        "fn g(x: i64) -> i64\n    requires x >= 0 && x <= 10\n{ x }\n",
+        "fn g(x: i64) -> i64\n    requires r0: x >= 0 && x <= 10\n{ x }\n",
     )
     .unwrap();
     std::fs::write(
         tmp.join("helper.vv"),
-        "fn h(x: i64) -> i64\n    requires x >= 0 && x <= 10\n    ensures result == x\n{ x }\n\
-         fn g(x: i64) -> i64\n    requires x >= 0 && x <= 10\n{ h(x) }\n",
+        "fn h(x: i64) -> i64\n    requires r0: x >= 0 && x <= 10\n    ensures e0: result == x\n{ x }\n\
+         fn g(x: i64) -> i64\n    requires r0: x >= 0 && x <= 10\n{ h(x) }\n",
     )
     .unwrap();
     let (_, r) = run_report("plain.vv", "helper.vv");
@@ -1162,16 +1155,16 @@ fn context_within_budget() {
             })
             .collect()
     };
-    let r = run("take_ten", "--budget=4000");
+    let r = run("takeTen", "--budget=4000");
     let all = kinds(&r, "items");
     assert!(all.contains(&("callee".into(), "withdraw".into())), "{r:#}");
     assert!(
-        all.contains(&("open".into(), "take_ten.ensures[0].premise".into())),
+        all.contains(&("open".into(), "takeTen.ensures.e0.premise".into())),
         "{r:#}"
     );
     let text = r["items"].to_string();
     assert!(
-        text.contains("accept_exactly_within_limit"),
+        text.contains("acceptExactlyWithinLimit"),
         "callee contract shown"
     );
     assert!(
@@ -1187,7 +1180,7 @@ fn context_within_budget() {
         let out = Command::new(BIN)
             .arg("context")
             .arg(&file)
-            .args(["take_ten", budget])
+            .args(["takeTen", budget])
             .env("VERVE_EVIDENCE", scratch("context-plain"))
             .output()
             .unwrap();
@@ -1200,11 +1193,8 @@ fn context_within_budget() {
         );
     }
 
-    let r = run("take_ten", "--budget=100");
-    assert_eq!(
-        kinds(&r, "items")[0],
-        ("contract".into(), "take_ten".into())
-    );
+    let r = run("takeTen", "--budget=100");
+    assert_eq!(kinds(&r, "items")[0], ("contract".into(), "takeTen".into()));
     assert!(
         kinds(&r, "left_out").contains(&("callee".into(), "withdraw".into())),
         "{r:#}"
@@ -1214,15 +1204,15 @@ fn context_within_budget() {
         "{r:#}"
     );
     // Too small even for the contract: it still goes in, and the output says so.
-    let r = run("take_ten", "--budget=0");
-    assert_eq!(kinds(&r, "items"), [("contract".into(), "take_ten".into())]);
+    let r = run("takeTen", "--budget=0");
+    assert_eq!(kinds(&r, "items"), [("contract".into(), "takeTen".into())]);
     assert_eq!(r["over_budget"], true);
 
     let r = run("withdraw", "--budget=4000");
     assert!(
         kinds(&r, "items")
             .iter()
-            .any(|(k, n)| k == "caller" && n.starts_with("take_ten:"))
+            .any(|(k, n)| k == "caller" && n.starts_with("takeTen:"))
     );
 
     // A callee's contract never carries text from its body, not even a comment.
@@ -1230,8 +1220,8 @@ fn context_within_budget() {
     let file2 = tmp.join("c.vv");
     std::fs::write(
         &file2,
-        "fn g(x: i64) -> i64\n    ensures result == x\n{ // secret plan\n    x\n}\n\
-         fn k(x: i64) -> i64 // a { in a comment\n    ensures if x > 0 { result == x } else { true }\n{ x }\n\
+        "fn g(x: i64) -> i64\n    ensures e0: result == x\n{ // secret plan\n    x\n}\n\
+         fn k(x: i64) -> i64 // a { in a comment\n    ensures e0: if x > 0 { result == x } else { true }\n{ x }\n\
          fn h(x: i64) -> i64 {\n    // also secret\n    k(g(x))\n}\n",
     )
     .unwrap();
@@ -1252,11 +1242,14 @@ fn context_within_budget() {
             .unwrap()["text"]
             .clone()
     };
-    assert_eq!(callee("g"), "fn g(x: i64) -> i64\n    ensures result == x");
+    assert_eq!(
+        callee("g"),
+        "fn g(x: i64) -> i64\n    ensures e0: result == x"
+    );
     // Braces in a comment or inside a clause don't cut the contract short.
     assert_eq!(
         callee("k"),
-        "fn k(x: i64) -> i64 // a { in a comment\n    ensures if x > 0 { result == x } else { true }"
+        "fn k(x: i64) -> i64 // a { in a comment\n    ensures e0: if x > 0 { result == x } else { true }"
     );
     assert_eq!(r["items"][0]["text"], "fn h(x: i64) -> i64");
 
@@ -1264,7 +1257,7 @@ fn context_within_budget() {
     // left-out line is kept.
     std::fs::write(
         &file2,
-        "fn g() -> i64 { 42 / 0 }\nfn f() -> i64\n    ensures false\n{ g() }\nfn t() -> i64 { todo }\n",
+        "fn g() -> i64 { 42 / 0 }\nfn f() -> i64\n    ensures e0: false\n{ g() }\nfn t() -> i64 { todo }\n",
     )
     .unwrap();
     let ctx = |func: &str, budget: &str| {
@@ -1300,9 +1293,10 @@ fn context_within_budget() {
     .unwrap();
     assert!(ctx("ff", "--budget=34").len().div_ceil(4) <= 34);
     // Many callers: the left-out lines shrink to one line of counts to fit.
-    let mut many = String::from("fn h(x: i64) -> i64\n    requires x >= 0 && x <= 10\n{ x }\n");
+    let mut many = String::from("fn h(x: i64) -> i64\n    requires r0: x >= 0 && x <= 10\n{ x }\n");
     for i in 0..40 {
-        many += &format!("fn c{i}(x: i64) -> i64\n    requires x >= 0 && x <= 10\n{{ h(x) }}\n");
+        many +=
+            &format!("fn c{i}(x: i64) -> i64\n    requires r0: x >= 0 && x <= 10\n{{ h(x) }}\n");
     }
     std::fs::write(&file2, many).unwrap();
     let out = String::from_utf8(ctx("h", "--budget=60")).unwrap();
@@ -1312,7 +1306,7 @@ fn context_within_budget() {
     // Naming one left-out item can be shorter than the count line: both are weighed.
     std::fs::write(
         &file2,
-        "fn f() -> i64 { g() }\nfn g() -> i64\n    ensures result == 0\n{ 0 }\n",
+        "fn f() -> i64 { g() }\nfn g() -> i64\n    ensures e0: result == 0\n{ 0 }\n",
     )
     .unwrap();
     let out = String::from_utf8(ctx("f", "--budget=23")).unwrap();
@@ -1348,7 +1342,7 @@ fn context_within_budget() {
 fn contract_division_meaning() {
     let ev = scratch("contract-div");
     let (code, r) = compare_json(
-        "fn f() -> i64\n    ensures 1 / result == 1 || true\n{ 1 }\n",
+        "fn f() -> i64\n    ensures e0: 1 / result == 1 || true\n{ 1 }\n",
         "fn f() -> i64\n{ 0 }\n",
         "f",
         &ev,
@@ -1356,8 +1350,8 @@ fn contract_division_meaning() {
     assert_eq!((code, &r["verdict"]), (1, &json!("weakened")), "{r:#}");
     assert_eq!(r["old_guarantees"][0]["result"], 0, "{r:#}");
     let (code, r) = compare_json(
-        "fn f(x: i64, y: i64) -> i64\n    requires y != 0\n    requires x / y > 0\n{ 0 }\n",
-        "fn f(x: i64, y: i64) -> i64\n    requires x / y > 0\n{ 0 }\n",
+        "fn f(x: i64, y: i64) -> i64\n    requires r0: y != 0\n    requires r1: x / y > 0\n{ 0 }\n",
+        "fn f(x: i64, y: i64) -> i64\n    requires r0: x / y > 0\n{ 0 }\n",
         "f",
         &ev,
     );
@@ -1366,8 +1360,8 @@ fn contract_division_meaning() {
     let file = scratch("contract-div-file").join("w.vv");
     std::fs::write(
         &file,
-        "fn h(x: i64) -> i64\n    ensures result == x\n{ x }\n\
-         fn f() -> i64\n    ensures 1 / (1 / 0) == 0\n{ h(0) }\n",
+        "fn h(x: i64) -> i64\n    ensures e0: result == x\n{ x }\n\
+         fn f() -> i64\n    ensures e0: 1 / (1 / 0) == 0\n{ h(0) }\n",
     )
     .unwrap();
     let (_, report, _) = check(&file, &ev, &[]);
@@ -1391,8 +1385,8 @@ fn contract_division_meaning() {
     // A caller may rely on a callee's clause having a value: `h` can't return 0.
     std::fs::write(
         &file,
-        "fn h() -> i64\n    ensures 1 / result == 1 || true\n{ 1 }\n\
-         fn f() -> i64\n    ensures result == 0 ==> result >= 0\n{ h() }\n",
+        "fn h() -> i64\n    ensures e0: 1 / result == 1 || true\n{ 1 }\n\
+         fn f() -> i64\n    ensures e0: result == 0 ==> result >= 0\n{ h() }\n",
     )
     .unwrap();
     let (_, report, _) = check(&file, &ev, &[]);
@@ -1407,7 +1401,7 @@ fn contract_division_meaning() {
     // A later divisor in a clause may assume the earlier ones (in evaluation order) held.
     std::fs::write(
         &file,
-        "fn h() -> i64\n{ 1 }\nfn f() -> i64\n    ensures 1 / (result / result) == 1\n{ h() }\n",
+        "fn h() -> i64\n{ 1 }\nfn f() -> i64\n    ensures e0: 1 / (result / result) == 1\n{ h() }\n",
     )
     .unwrap();
     let (_, report, _) = check(&file, &ev, &[]);
@@ -1419,18 +1413,18 @@ fn contract_division_meaning() {
     // Consistency reads clauses the same way: no result is 0 and has `1 / result`.
     std::fs::write(
         &file,
-        "fn f(x: i64) -> i64\n    requires x >= 0\n    ensures result == 0\n    ensures 1 / result == 1 || true\n{ 5 }\n",
+        "fn f(x: i64) -> i64\n    requires r0: x >= 0\n    ensures e0: result == 0\n    ensures e1: 1 / result == 1 || true\n{ 5 }\n",
     )
     .unwrap();
     let (_, report, _) = check(&file, &ev, &[]);
     assert_eq!(
         ob(&report, "f.consistency")["conflict"],
-        json!(["ensures[0]", "ensures[1]"])
+        json!(["ensures.e0", "ensures.e1"])
     );
     // Also when the only replayed failure is the divisor (the body returns 0).
     std::fs::write(
         &file,
-        "fn f(x: i64) -> i64\n    requires x >= 0\n    ensures result == 0\n    ensures 1 / result == 1 || true\n{ 0 }\n",
+        "fn f(x: i64) -> i64\n    requires r0: x >= 0\n    ensures e0: result == 0\n    ensures e1: 1 / result == 1 || true\n{ 0 }\n",
     )
     .unwrap();
     let (_, report, _) = check(&file, &ev, &[]);
@@ -1442,18 +1436,18 @@ fn contract_division_meaning() {
     // A premise with no value on every run is not reachable.
     std::fs::write(
         &file,
-        "fn f() -> i64\n    ensures 1 / result == 1 ==> true\n{ 0 }\n",
+        "fn f() -> i64\n    ensures e0: 1 / result == 1 ==> true\n{ 0 }\n",
     )
     .unwrap();
     let (_, report, _) = check(&file, &ev, &[]);
     assert_eq!(
-        ob(&report, "f.ensures[0].premise")["status"],
+        ob(&report, "f.ensures.e0.premise")["status"],
         "vacuous",
         "{report:#}"
     );
     // Per clause, `1 / result == 1 || true` promises `result != 0` by itself.
     let (code, r) = compare_json(
-        "fn f() -> i64\n    ensures result > 0\n    ensures 1 / result == 1 || true\n{ 1 }\n",
+        "fn f() -> i64\n    ensures e0: result > 0\n    ensures e1: 1 / result == 1 || true\n{ 1 }\n",
         "fn f() -> i64\n{ 1 }\n",
         "f",
         &ev,
@@ -1464,7 +1458,7 @@ fn contract_division_meaning() {
     // A later clause's divisor may assume the earlier clauses had values.
     std::fs::write(
         &file,
-        "fn h() -> i64\n{ 0 }\nfn f() -> i64\n    ensures 1 / result == 1 || true\n    ensures 1 / result == 1 || true\n{ h() }\n",
+        "fn h() -> i64\n{ 0 }\nfn f() -> i64\n    ensures e0: 1 / result == 1 || true\n    ensures e1: 1 / result == 1 || true\n{ h() }\n",
     )
     .unwrap();
     let (_, report, _) = check(&file, &ev, &[]);
@@ -1477,11 +1471,11 @@ fn contract_division_meaning() {
     // A call whose callee `requires` divides by zero breaks that clause, and replays.
     std::fs::write(
         &file,
-        "fn h(y: i64) -> i64\n    requires 1 / y == 1 || true\n{ 0 }\nfn f() -> i64\n{ h(0) }\n",
+        "fn h(y: i64) -> i64\n    requires r0: 1 / y == 1 || true\n{ 0 }\nfn f() -> i64\n{ h(0) }\n",
     )
     .unwrap();
     let (_, report, _) = check(&file, &ev, &[]);
-    let call = ob(&report, "f.call(h).requires[0]");
+    let call = ob(&report, "f.call(h).requires.r0");
     assert_eq!(
         (&call["status"], &call["replayed"]),
         (&json!("disproven"), &json!(true))
@@ -1489,7 +1483,7 @@ fn contract_division_meaning() {
     // Exact contract math: MIN % -1 is 0 even at the interpreter's i128 limit.
     std::fs::write(
         &file,
-        "fn f(x: i64) -> i64\n    requires (x * x * -2) % -1 == 0\n{ 7 }\n",
+        "fn f(x: i64) -> i64\n    requires r0: (x * x * -2) % -1 == 0\n{ 7 }\n",
     )
     .unwrap();
     let out = Command::new(BIN)
@@ -1503,7 +1497,9 @@ fn contract_division_meaning() {
     // Each dividing clause is named, not copied into the next: many clauses stay small.
     let many = format!(
         "fn f() -> i64\n{}{{ 1 }}\n",
-        "    ensures result / 2 == 0\n".repeat(28)
+        (0..28)
+            .map(|i| format!("    ensures e{i}: result / 2 == 0\n"))
+            .collect::<String>()
     );
     let (code, r) = compare_json(&many, "fn f() -> i64\n{ 1 }\n", "f", &ev);
     assert_eq!((code, &r["verdict"]), (1, &json!("weakened")), "{r:#}");
@@ -1531,26 +1527,30 @@ fn why_names_needed_facts() {
             .map(|i| i["name"].as_str().unwrap().to_string())
             .collect()
     };
-    let out = why("examples/withdraw.vv", "withdraw.range[0]");
+    // The floor-only withdraw still has `startOk`, which no proof of its own needs.
+    let out = why("tests/demo/step2_floor_only.vv", "withdraw.range[0]");
     assert!(out.status.success(), "{out:?}");
     let r: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(names(&r, "needed"), ["parameter types", "requires[0]"]);
-    assert_eq!(names(&r, "not_needed"), ["requires[1]"]);
+    assert_eq!(
+        names(&r, "needed"),
+        ["parameter types", "requires.positive"]
+    );
+    assert_eq!(names(&r, "not_needed"), ["requires.startOk"]);
 
     // A caller's proof names the exact callee guarantee it uses.
-    let out = why("tests/report/new.vv", "take_ten.ensures[0]");
+    let out = why("tests/report/new.vv", "takeTen.ensures.e0");
     let r: Value = serde_json::from_slice(&out.stdout).unwrap();
     let needed = names(&r, "needed");
     assert!(
-        needed.contains(&"call(withdraw).ensures.reject_unchanged".to_string()),
+        needed.contains(&"call(withdraw).ensures.rejectUnchanged".to_string()),
         "{r:#}"
     );
     assert!(
-        !needed.contains(&"call(withdraw).ensures.debit_on_accept".to_string()),
+        !needed.contains(&"call(withdraw).ensures.debitOnAccept".to_string()),
         "{r:#}"
     );
     assert!(
-        names(&r, "not_needed").contains(&"requires[0]".to_string()),
+        names(&r, "not_needed").contains(&"requires.r0".to_string()),
         "{r:#}"
     );
 
@@ -1559,25 +1559,23 @@ fn why_names_needed_facts() {
     std::fs::create_dir_all(&ev).unwrap();
     std::fs::write(
         &file,
-        "fn f(x: i64, y: i64) -> i64\n    requires y != 0\n    requires x / y > 0\n{ 1 }\n",
+        "fn f(x: i64, y: i64) -> i64\n    requires r0: y != 0\n    requires r1: x / y > 0\n{ 1 }\n",
     )
     .unwrap();
     let out = why(file.to_str().unwrap(), "f.divisor[0]");
     let r: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(names(&r, "needed"), ["requires[0]"], "{r:#}");
+    assert_eq!(names(&r, "needed"), ["requires.r0"], "{r:#}");
 
     // Not a proof, no such obligation, not proven.
     assert_eq!(
-        why("tests/report/new.vv", "take_ten.ensures[0].premise")
+        why("tests/report/new.vv", "takeTen.ensures.e0.premise")
             .status
             .code(),
         Some(2)
     );
     assert_eq!(why("tests/report/new.vv", "nope").status.code(), Some(2));
     assert_eq!(
-        why("tests/cases/div.vv", "by_zero.divisor[0]")
-            .status
-            .code(),
+        why("tests/cases/div.vv", "byZero.divisor[0]").status.code(),
         Some(1)
     );
 }
@@ -1608,28 +1606,28 @@ fn impact_lists_proofs_that_need_a_clause() {
         json!(["withdraw.range[0]", "withdraw.range[1]"])
     );
     // take_ten can do without either of these two (the other one covers it).
-    let (_, r) = impact(&report, "withdraw", "ensures.reject_unchanged");
-    assert_eq!(r["not_needed_by"], json!(["take_ten.ensures[0]"]), "{r:#}");
+    let (_, r) = impact(&report, "withdraw", "ensures.rejectUnchanged");
+    assert_eq!(r["not_needed_by"], json!(["takeTen.ensures.e0"]), "{r:#}");
 
     let file = ev.join("imp.vv");
     std::fs::create_dir_all(&ev).unwrap();
     std::fs::write(
         &file,
-        "fn h(x: i64) -> i64\n    requires x >= 0\n    ensures nonneg: result >= 0\n    ensures result <= x\n{ x }\n\
-         fn f(x: i64) -> i64\n    requires x >= 0\n    ensures result >= 0\n{ h(x) }\n\
-         fn g(x: i64) -> i64\n    requires x >= 0\n    ensures result <= x\n{ h(x) }\n",
+        "fn h(x: i64) -> i64\n    requires r0: x >= 0\n    ensures nonneg: result >= 0\n    ensures e1: result <= x\n{ x }\n\
+         fn f(x: i64) -> i64\n    requires r0: x >= 0\n    ensures e0: result >= 0\n{ h(x) }\n\
+         fn g(x: i64) -> i64\n    requires r0: x >= 0\n    ensures e0: result <= x\n{ h(x) }\n",
     )
     .unwrap();
     let (_, r) = impact(&file, "h", "ensures.nonneg");
-    assert_eq!(r["needed_by"], json!(["f.ensures[0]"]), "{r:#}");
-    assert_eq!(r["not_needed_by"], json!(["g.ensures[0]"]), "{r:#}");
+    assert_eq!(r["needed_by"], json!(["f.ensures.e0"]), "{r:#}");
+    assert_eq!(r["not_needed_by"], json!(["g.ensures.e0"]), "{r:#}");
     // A requires clause's divisors go with it, so later divisors that relied on them break.
     std::fs::write(
         &file,
-        "fn f(y: i64) -> i64\n    requires 1 / y == 1 / y\n    requires 2 / y == 2 / y\n{ 1 }\n",
+        "fn f(y: i64) -> i64\n    requires r0: 1 / y == 1 / y\n    requires r1: 2 / y == 2 / y\n{ 1 }\n",
     )
     .unwrap();
-    let (_, r) = impact(&file, "f", "requires[0]");
+    let (_, r) = impact(&file, "f", "requires.r0");
     assert_eq!(
         r["needed_by"],
         json!(["f.divisor[1]", "f.divisor[2]"]),
@@ -1639,8 +1637,8 @@ fn impact_lists_proofs_that_need_a_clause() {
     std::fs::write(
         &file,
         "fn h(x: i64) -> i64\n    requires a: x > 5\n    requires b: x - 1 > 4\n{ x }\n\
-         fn f(x: i64) -> i64\n    requires x > 0\n{ h(x) }\n\
-         fn g(x: i64) -> i64\n    requires x > 0\n{ if x > 5 { h(x) } else { 0 } }\n",
+         fn f(x: i64) -> i64\n    requires r0: x > 0\n{ h(x) }\n\
+         fn g(x: i64) -> i64\n    requires r0: x > 0\n{ if x > 5 { h(x) } else { 0 } }\n",
     )
     .unwrap();
     let (_, r) = impact(&file, "h", "requires.a");
@@ -1649,23 +1647,23 @@ fn impact_lists_proofs_that_need_a_clause() {
     // Repeated calls: the clause goes at every call (either call's guarantee alone would do).
     std::fs::write(
         &file,
-        "fn h(x: i64) -> i64\n    requires x >= 0 && x < 1000\n    ensures nonneg: result >= 0\n{ x }\n\
-         fn f(x: i64) -> (i64, i64)\n    requires x >= 0 && x < 1000\n    ensures result.0 >= 0 || result.1 >= 0\n{ (h(x), h(x)) }\n",
+        "fn h(x: i64) -> i64\n    requires r0: x >= 0 && x < 1000\n    ensures nonneg: result >= 0\n{ x }\n\
+         fn f(x: i64) -> (i64, i64)\n    requires r0: x >= 0 && x < 1000\n    ensures e0: result.0 >= 0 || result.1 >= 0\n{ (h(x), h(x)) }\n",
     )
     .unwrap();
     let (_, r) = impact(&file, "h", "ensures.nonneg");
-    assert_eq!(r["needed_by"], json!(["f.ensures[0]"]), "{r:#}");
+    assert_eq!(r["needed_by"], json!(["f.ensures.e0"]), "{r:#}");
     // An ensures clause guarding a later divisor in the same contract.
     std::fs::write(
         &file,
         "fn h(x: i64) -> i64\n{ 1 }\n\
-         fn f(x: i64) -> i64\n    ensures pos: result > 0\n    ensures x / result >= 0 || true\n{ h(x) }\n",
+         fn f(x: i64) -> i64\n    ensures pos: result > 0\n    ensures e1: x / result >= 0 || true\n{ h(x) }\n",
     )
     .unwrap();
     let (_, r) = impact(&file, "f", "ensures.pos");
     assert_eq!(r["needed_by"], json!(["f.divisor[0]"]), "{r:#}");
     assert_eq!(impact(&file, "h", "ensures.nope").0, Some(2));
-    assert_eq!(impact(&file, "nope", "ensures[0]").0, Some(2));
+    assert_eq!(impact(&file, "nope", "ensures.e0").0, Some(2));
 }
 
 /// `verve examples`: edge cases the solver proposes and the interpreter checks and runs.
@@ -1708,27 +1706,27 @@ fn examples_show_the_edges() {
     std::fs::create_dir_all(&ev).unwrap();
     std::fs::write(
         &other,
-        "fn f(x: i64, y: i64) -> bool\n    requires x == 0 || 1 / x == 42\n    requires x == 0 || y > 5\n{ true }\n\
-         fn g(x: (i64, i64)) -> bool\n    requires { let x: i64 = 0; x == 0 }\n{ true }\n\
-         fn h(x: i64) -> bool\n    requires x >= 42 && x <= 50\n{ let x: i64 = 0; true }\n\
-         fn m(x: i64, y: i64) -> bool\n    requires 10 / x == 5 || y == 42\n{ true }\n\
+        "fn f(x: i64, y: i64) -> bool\n    requires r0: x == 0 || 1 / x == 42\n    requires r1: x == 0 || y > 5\n{ true }\n\
+         fn g(x: (i64, i64)) -> bool\n    requires r0: { let x: i64 = 0; x == 0 }\n{ true }\n\
+         fn h(x: i64) -> bool\n    requires r0: x >= 42 && x <= 50\n{ let x: i64 = 0; true }\n\
+         fn m(x: i64, y: i64) -> bool\n    requires r0: 10 / x == 5 || y == 42\n{ true }\n\
          fn n(x: i64) -> bool\n{ (x == 42, x).1 > (42, x + 9223372036854775807).0 }\n\
          fn q(x: i64) -> bool\n{ let skip: bool = true; let b: bool = skip || 1 / 0 == 0; x == 42 }\n\
          fn o(x: i64, y: i64) -> bool\n{ let n: i64 = 9223372036854775807 - y + 1; x == 42 }\n\
-         fn r(x: i64, y: i64) -> i64\n    ensures x == 42 ==> y > 0\n{ 9223372036854775807 - y + 1 }\n\
-         fn pos(n: i64) -> i64\n    requires n > 0\n{ n }\n\
+         fn r(x: i64, y: i64) -> i64\n    ensures e0: x == 42 ==> y > 0\n{ 9223372036854775807 - y + 1 }\n\
+         fn pos(n: i64) -> i64\n    requires r0: n > 0\n{ n }\n\
          fn c(x: i64) -> bool\n{ let z: i64 = pos(x); x == 0 }\n\
-         fn inc(n: i64) -> i64\n    requires n < 1000\n    ensures result == n + 1\n{ n + 1 }\n\
-         fn useinc(x: i64) -> bool\n    requires x < 500\n{ inc(x) >= 10 }\n\
-         fn inc2(n: i64) -> i64\n    ensures result == n + 1\n{ n + 1 }\n\
+         fn inc(n: i64) -> i64\n    requires r0: n < 1000\n    ensures e0: result == n + 1\n{ n + 1 }\n\
+         fn useinc(x: i64) -> bool\n    requires r0: x < 500\n{ inc(x) >= 10 }\n\
+         fn inc2(n: i64) -> i64\n    ensures e0: result == n + 1\n{ n + 1 }\n\
          fn useinc2(x: i64) -> bool\n{ inc2(x) > 0 || true }\n\
-         fn weak(n: i64) -> i64\n    ensures result >= 0\n{ 0 }\n\
+         fn weak(n: i64) -> i64\n    ensures e0: result >= 0\n{ 0 }\n\
          fn useweak(x: i64) -> bool\n{ weak(x) == 5 }\n\
-         fn only77(n: i64) -> i64\n    requires n == 77\n{ n }\n\
+         fn only77(n: i64) -> i64\n    requires r0: n == 77\n{ n }\n\
          fn use77(x: i64, y: i64) -> bool\n{ let z: i64 = only77(x); y == 3 }\n\
-         fn fee(amount: i64) -> i64\n    requires amount >= 0 && amount < 1000000\n    ensures result >= 5\n{ let fee: i64 = amount / 100; if fee >= 5 { fee } else { 5 } }\n\
-         fn sh(x: i64) -> bool\n    requires x < 100\n{ let x: i64 = x + 1; x == 10 }\n\
-         fn pr(x: i64) -> bool\n    requires x < 100\n{ let p: (i64, i64) = (x, x + 1); p.1 == 7 }\n\
+         fn fee(amount: i64) -> i64\n    requires r0: amount >= 0 && amount < 1000000\n    ensures e0: result >= 5\n{ let fee: i64 = amount / 100; if fee >= 5 { fee } else { 5 } }\n\
+         fn sh(x: i64) -> bool\n    requires r0: x < 100\n{ let x: i64 = x + 1; x == 10 }\n\
+         fn pr(x: i64) -> bool\n    requires r0: x < 100\n{ let p: (i64, i64) = (x, x + 1); p.1 == 7 }\n\
          fn k(x: i64) -> bool\n{ let z: i64 = 100 / x; x == // \u{1b}[2J\n 0 }\n",
     )
     .unwrap();
@@ -1857,8 +1855,8 @@ fn callers_lists_each_call() {
     let file = ev.join("c.vv");
     std::fs::write(
         &file,
-        "fn h(x: i64) -> i64\n    requires pos: x > 0\n    requires x < 100\n{ x }\n\
-         fn f(x: i64) -> i64\n    requires x > 0 && x < 50\n{ h(x) + h(x + 1) + h(x + 60) }\n\
+        "fn h(x: i64) -> i64\n    requires pos: x > 0\n    requires r1: x < 100\n{ x }\n\
+         fn f(x: i64) -> i64\n    requires r0: x > 0 && x < 50\n{ h(x) + h(x + 1) + h(x + 60) }\n\
          fn g(x: i64) -> i64\n{ h(x) }\n\
          fn k(x: i64) -> i64\n{ x }\n\
          fn m(x: i64) -> i64\n{ h(x) + todo }\n",
@@ -1894,7 +1892,7 @@ fn callers_lists_each_call() {
             json!([s["caller"], s["call"], reqs])
         })
         .collect();
-    let both = |s: &str| json!([["requires.pos", s], ["requires[1]", s]]);
+    let both = |s: &str| json!([["requires.pos", s], ["requires.r1", s]]);
     assert_eq!(
         summary,
         vec![
@@ -1903,7 +1901,7 @@ fn callers_lists_each_call() {
             json!([
                 "f",
                 "h(x + 60)",
-                [["requires.pos", "proven"], ["requires[1]", "disproven"]]
+                [["requires.pos", "proven"], ["requires.r1", "disproven"]]
             ]),
             json!(["g", "h(x)", both("disproven")]),
             // A caller with a hole isn't checked yet: each clause says so.
@@ -1931,12 +1929,12 @@ fn guarantees_list_clauses_and_what_they_rest_on() {
     let file = ev.join("g.vv");
     std::fs::write(
         &file,
-        "fn h(x: i64) -> i64\n    requires x >= // \u{1b}[2J\n 0\n    ensures nonneg: result >= 0\n    ensures result <= x\n{ x }\n\
-         fn c(x: i64) -> i64\n    ensures result > 0 // positive?\n        || true\n{ 0 }\n\
-         fn d(x: i64) -> i64\n    requires x != 0\n    ensures 1 / result == 1 || true\n{ x }\n\
-         fn q(x: i64) -> i64\n    ensures 1 / result == 1 || true\n    ensures x > 5 ==> result == 0\n    ensures x > 9223372036854775807 ==> result == 0\n{ 0 }\n\
-         fn f(x: i64) -> i64\n    ensures result >= 0\n{ h(5) }\n\
-         fn g(x: i64) -> i64\n    ensures result > 0\n{ x }\n\
+        "fn h(x: i64) -> i64\n    requires r0: x >= // \u{1b}[2J\n 0\n    ensures nonneg: result >= 0\n    ensures e1: result <= x\n{ x }\n\
+         fn c(x: i64) -> i64\n    ensures e0: result > 0 // positive?\n        || true\n{ 0 }\n\
+         fn d(x: i64) -> i64\n    requires r0: x != 0\n    ensures e0: 1 / result == 1 || true\n{ x }\n\
+         fn q(x: i64) -> i64\n    ensures e0: 1 / result == 1 || true\n    ensures e1: x > 5 ==> result == 0\n    ensures e2: x > 9223372036854775807 ==> result == 0\n{ 0 }\n\
+         fn f(x: i64) -> i64\n    ensures e0: result >= 0\n{ h(5) }\n\
+         fn g(x: i64) -> i64\n    ensures e0: result > 0\n{ x }\n\
          fn k(x: i64) -> i64\n{ x }\n",
     )
     .unwrap();
@@ -1968,9 +1966,9 @@ fn guarantees_list_clauses_and_what_they_rest_on() {
     let gs = &h["guarantees"];
     assert_eq!(gs[0]["clause"], json!("ensures.nonneg"));
     assert_eq!(gs[0]["status"], json!("proven"));
-    assert!(names(&gs[0]).contains(&"requires[0]".to_string()), "{gs:#}");
+    assert!(names(&gs[0]).contains(&"requires.r0".to_string()), "{gs:#}");
     // `result <= x` holds by the code alone.
-    assert_eq!(gs[1]["clause"], json!("ensures[1]"));
+    assert_eq!(gs[1]["clause"], json!("ensures.e1"));
     assert_eq!(names(&gs[1]), Vec::<String>::new(), "{gs:#}");
     // A caller's guarantee rests on the callee's.
     let f = run("f").1.unwrap();
@@ -2006,7 +2004,7 @@ fn guarantees_list_clauses_and_what_they_rest_on() {
     assert!(q["guarantees"][0]["rests_on"].is_null());
     assert_eq!(
         q["guarantees"][2]["also"][0]["obligation"],
-        json!("q.ensures[2].premise")
+        json!("q.ensures.e2.premise")
     );
     // A comment isn't shown as part of the clause: it would hide the code after it.
     let c = run("c").1.unwrap();
@@ -2015,7 +2013,7 @@ fn guarantees_list_clauses_and_what_they_rest_on() {
     let d = run("d").1.unwrap();
     assert_eq!(d["guarantees"][0]["status"], json!("proven"));
     assert!(
-        names(&d["guarantees"][0]).contains(&"requires[0]".to_string()),
+        names(&d["guarantees"][0]).contains(&"requires.r0".to_string()),
         "{d:#}"
     );
     // Text output escapes control characters from the source.
@@ -2028,7 +2026,7 @@ fn guarantees_list_clauses_and_what_they_rest_on() {
         .unwrap();
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(
-        text.contains("requires[0]") && !text.contains('\u{1b}'),
+        text.contains("requires.r0") && !text.contains('\u{1b}'),
         "{text}"
     );
     assert_eq!(run("k").1.unwrap()["guarantees"], json!([]));
@@ -2047,7 +2045,7 @@ fn dead_branch_lets_stay_small() {
     std::fs::write(
         &file,
         format!(
-            "fn f(x: i64) -> bool\n    requires if false {{ let y: i64 = 2; {lets}y == 0 }} else {{ x == 1 }}\n{{ true }}\n"
+            "fn f(x: i64) -> bool\n    requires r0: if false {{ let y: i64 = 2; {lets}y == 0 }} else {{ x == 1 }}\n{{ true }}\n"
         ),
     )
     .unwrap();
@@ -2072,7 +2070,7 @@ fn incomplete_stored_models_are_replaced() {
     let file = dir.join("f.vv");
     std::fs::write(
         &file,
-        "fn f(x: i64) -> i64\n    ensures result > 0\n{ x }\n",
+        "fn f(x: i64) -> i64\n    ensures e0: result > 0\n{ x }\n",
     )
     .unwrap();
     let ev = dir.join("ev");
@@ -2082,7 +2080,7 @@ fn incomplete_stored_models_are_replaced() {
             .as_array()
             .unwrap()
             .iter()
-            .find(|o| o["obligation"] == "f.ensures[0]")
+            .find(|o| o["obligation"] == "f.ensures.e0")
             .unwrap()
             .clone()
     };

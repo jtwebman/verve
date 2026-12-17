@@ -4,12 +4,12 @@ type Cents = i64;
 
 fn withdraw(balance: Cents, amount: Cents) -> (bool, Cents)
     requires positive: amount > 0
-    requires start_ok: balance >= 0
-    ensures accept_when_covered: amount <= balance ==> result.0
-    ensures debit_on_accept: result.0 ==> result.1 == balance - amount
-    ensures reject_unchanged: !result.0 ==> result.1 == balance
-    ensures never_negative: result.1 >= 0
-    ensures one_dollar_from_zero: balance == 0 && amount == 100 ==> result.0
+    requires startOk: balance >= 0
+    ensures acceptWhenCovered: amount <= balance ==> result.0
+    ensures debitOnAccept: result.0 ==> result.1 == balance - amount
+    ensures rejectUnchanged: !result.0 ==> result.1 == balance
+    ensures neverNegative: result.1 >= 0
+    ensures oneDollarFromZero: balance == 0 && amount == 100 ==> result.0
 {
     if amount <= balance { (true, balance - amount) } else { (false, balance) }
 }

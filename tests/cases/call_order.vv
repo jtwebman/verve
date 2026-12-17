@@ -1,6 +1,6 @@
 // expect: bad=hole f=disproven
 fn bad() -> i64
-    ensures result > 9223372036854775807
+    ensures e0: result > 9223372036854775807
 { todo }
 
 fn f(x: i64) -> i64 {

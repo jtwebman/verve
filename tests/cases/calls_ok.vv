@@ -2,15 +2,15 @@
 type Cents = i64;
 
 fn fee(amount: Cents) -> Cents
-    requires amount > 0 && amount <= 1000000
-    ensures result >= 0 && result <= 100
+    requires r0: amount > 0 && amount <= 1000000
+    ensures e0: result >= 0 && result <= 100
 {
     if amount >= 10000 { 100 } else { 0 }
 }
 
 fn total(amount: Cents) -> Cents
-    requires amount > 0 && amount <= 1000000
-    ensures result >= amount && result <= amount + 100
+    requires r0: amount > 0 && amount <= 1000000
+    ensures e0: result >= amount && result <= amount + 100
 {
     let f: Cents = fee(amount);
     amount + f

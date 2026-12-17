@@ -212,12 +212,12 @@ mod tests {
     #[test]
     fn only_checked_failures_kill() {
         let obls = [
-            json!({"obligation": "f.ensures[0]", "status": "disproven"}),
-            json!({"obligation": "f.ensures[1]", "status": "unknown"}),
+            json!({"obligation": "f.ensures.e0", "status": "disproven"}),
+            json!({"obligation": "f.ensures.e1", "status": "unknown"}),
             json!({"obligation": "f.range[0]", "status": "unsupported"}),
-            json!({"obligation": "f.ensures[2]", "status": "proven"}),
+            json!({"obligation": "f.ensures.e2", "status": "proven"}),
             json!({"obligation": "f.consistency", "status": "inconsistent"}),
         ];
-        assert_eq!(super::killers(&obls), ["f.ensures[0]", "f.consistency"]);
+        assert_eq!(super::killers(&obls), ["f.ensures.e0", "f.consistency"]);
     }
 }

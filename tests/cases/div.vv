@@ -1,47 +1,47 @@
-// expect: half=proven avg=proven split=proven by_zero=disproven min_div=disproven rem_sign=proven wrong_half=inconsistent rem_by_zero=disproven neg_half=proven min_rem=proven guarded=proven percent=proven
+// expect: half=proven avg=proven split=proven byZero=disproven minDiv=disproven remSign=proven wrongHalf=inconsistent remByZero=disproven negHalf=proven minRem=proven guarded=proven percent=proven
 fn half(x: i64) -> i64
-    ensures result + result == x || result + result + 1 == x || result + result - 1 == x
+    ensures e0: result + result == x || result + result + 1 == x || result + result - 1 == x
 { x / 2 }
 
 fn avg(a: i64, b: i64) -> i64
-    requires a >= 0 && b >= 0
-    ensures result >= 0
+    requires r0: a >= 0 && b >= 0
+    ensures e0: result >= 0
 { a / 2 + b / 2 }
 
 fn split(cents: i64, ways: i64) -> (i64, i64)
-    requires cents >= 0 && ways > 0
-    ensures result.0 * ways + result.1 == cents
-    ensures result.1 >= 0 && result.1 < ways
+    requires r0: cents >= 0 && ways > 0
+    ensures e0: result.0 * ways + result.1 == cents
+    ensures e1: result.1 >= 0 && result.1 < ways
 { (cents / ways, cents % ways) }
 
-fn by_zero(x: i64, y: i64) -> i64 { x / y }
+fn byZero(x: i64, y: i64) -> i64 { x / y }
 
-fn min_div(x: i64) -> i64
-    requires x != 0
+fn minDiv(x: i64) -> i64
+    requires r0: x != 0
 { x / -1 }
 
-fn rem_sign(x: i64) -> i64
-    requires x < 0
-    ensures result <= 0 && result > -10
+fn remSign(x: i64) -> i64
+    requires r0: x < 0
+    ensures e0: result <= 0 && result > -10
 { x % 10 }
 
-fn wrong_half(x: i64) -> i64
-    requires x >= 0
-    ensures result * 2 == x
+fn wrongHalf(x: i64) -> i64
+    requires r0: x >= 0
+    ensures e0: result * 2 == x
 { x / 2 }
 
-fn rem_by_zero(x: i64) -> i64
-    requires x > 5
+fn remByZero(x: i64) -> i64
+    requires r0: x > 5
 { 10 % (x - x) }
 
-fn neg_half(x: i64) -> i64
-    requires x == -7
-    ensures result == -3
+fn negHalf(x: i64) -> i64
+    requires r0: x == -7
+    ensures e0: result == -3
 { x / 2 }
 
-fn min_rem(x: i64) -> i64
-    requires x == -9223372036854775808
-    ensures result == 0
+fn minRem(x: i64) -> i64
+    requires r0: x == -9223372036854775808
+    ensures e0: result == 0
 { x % -1 }
 
 fn guarded(x: i64, y: i64) -> i64 {
@@ -49,7 +49,7 @@ fn guarded(x: i64, y: i64) -> i64 {
 }
 
 fn percent(amount: i64, pct: i64) -> i64
-    requires amount >= 0 && amount <= 1000000000000
-    requires pct >= 0 && pct <= 100
-    ensures result >= 0 && result <= amount
+    requires r0: amount >= 0 && amount <= 1000000000000
+    requires r1: pct >= 0 && pct <= 100
+    ensures e0: result >= 0 && result <= amount
 { amount * pct / 100 }

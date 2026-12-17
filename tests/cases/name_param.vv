@@ -1,0 +1,2 @@
+// expect-error: write `oldBalance`, not `OldBalance`
+fn f(OldBalance: i64) -> i64 { OldBalance }

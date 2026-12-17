@@ -91,9 +91,9 @@ pub struct Func {
     pub ret: Ty,
     pub requires: Vec<Expr>,
     pub ensures: Vec<Expr>,
-    /// Optional clause labels (`ensures name: expr`), parallel to `requires` / `ensures`.
-    pub requires_labels: Vec<Option<String>>,
-    pub ensures_labels: Vec<Option<String>>,
+    /// Clause labels (`ensures name: expr`), parallel to `requires` / `ensures`.
+    pub requires_labels: Vec<String>,
+    pub ensures_labels: Vec<String>,
     pub body: Expr,
     pub lo: usize,
     /// End of the signature and contract: the last token before the body.
@@ -101,21 +101,43 @@ pub struct Func {
 }
 
 impl Func {
-    /// Stable name of `requires` clause i: `requires.label`, or `requires[i]` without a label.
+    /// Stable name of `requires` clause i: `requires.label`.
     pub fn requires_name(&self, i: usize) -> String {
-        clause_name("requires", &self.requires_labels[i], i)
+        format!("requires.{}", self.requires_labels[i])
     }
-    /// Stable name of `ensures` clause i: `ensures.label`, or `ensures[i]` without a label.
+    /// Stable name of `ensures` clause i: `ensures.label`.
     pub fn ensures_name(&self, i: usize) -> String {
-        clause_name("ensures", &self.ensures_labels[i], i)
+        format!("ensures.{}", self.ensures_labels[i])
     }
 }
 
-fn clause_name(kind: &str, label: &Option<String>, i: usize) -> String {
-    match label {
-        Some(l) => format!("{kind}.{l}"),
-        None => format!("{kind}[{i}]"),
+/// Names are camelCase (`takeTen`), types PascalCase (`Cents`): no `_`. Returns the error
+/// message, with the fixed name, for a name that breaks the rule.
+fn bad_name(s: &str, upper: bool) -> Option<String> {
+    let first = s.chars().next()?;
+    if !s.contains('_') && first.is_ascii_uppercase() == upper {
+        return None;
     }
+    let mut fixed = String::new();
+    let mut up = upper;
+    for c in s.chars() {
+        if c == '_' {
+            up = !fixed.is_empty();
+        } else if up {
+            fixed.extend(c.to_uppercase());
+            up = false;
+        } else if fixed.is_empty() {
+            fixed.extend(c.to_lowercase());
+        } else {
+            fixed.push(c);
+        }
+    }
+    let kind = if upper {
+        "type names are PascalCase"
+    } else {
+        "names are camelCase"
+    };
+    Some(format!("{kind} without `_`: write `{fixed}`, not `{s}`"))
 }
 
 #[derive(Debug, Default)]
@@ -278,6 +300,15 @@ impl Parser {
             msg: format!("{msg}, found {found}"),
         }
     }
+    /// A name being declared: camelCase, or PascalCase for a type.
+    fn new_name(&mut self, upper: bool) -> PResult<String> {
+        let at = self.at();
+        let s = self.ident()?;
+        match bad_name(&s, upper) {
+            Some(msg) => Err(Error { at, msg }),
+            None => Ok(s),
+        }
+    }
     fn ident(&mut self) -> PResult<String> {
         match self.peek().clone() {
             Tok::Ident(s) if !KEYWORDS.contains(&s.as_str()) => {
@@ -292,7 +323,7 @@ impl Parser {
         let mut p = Program::default();
         while *self.peek() != Tok::Eof {
             if self.eat("type") {
-                let name = self.ident()?;
+                let name = self.new_name(true)?;
                 self.expect("=")?;
                 self.expect("i64")?;
                 self.expect(";")?;
@@ -309,11 +340,11 @@ impl Parser {
     fn func(&mut self) -> PResult<Func> {
         let lo = self.at();
         self.expect("fn")?;
-        let name = self.ident()?;
+        let name = self.new_name(false)?;
         self.expect("(")?;
         let mut params = Vec::new();
         while !self.is(")") {
-            let n = self.ident()?;
+            let n = self.new_name(false)?;
             self.expect(":")?;
             params.push((n, self.ty()?));
             if !self.eat(",") {
@@ -333,21 +364,24 @@ impl Parser {
             } else {
                 break;
             };
-            // An optional label: `name:` before the expression.
-            let label = match (
-                self.peek().clone(),
-                self.toks.get(self.pos + 1).map(|t| &t.0),
+            // Every clause has a label, `name:` before the expression: its stable name.
+            let at = self.at();
+            if !matches!(
+                (self.peek(), self.toks.get(self.pos + 1).map(|t| &t.0)),
+                (Tok::Ident(_), Some(Tok::Punct(":")))
             ) {
-                (Tok::Ident(n), Some(Tok::Punct(":"))) if !KEYWORDS.contains(&n.as_str()) => {
-                    if labels.contains(&Some(n.clone())) {
-                        return Err(self.err("this label is already used in this function"));
-                    }
-                    self.bump();
-                    self.bump();
-                    Some(n)
-                }
-                _ => None,
-            };
+                return Err(self.err(
+                    "expected a label before the clause, like `ensures noLoss: result >= 0`",
+                ));
+            }
+            let label = self.new_name(false)?;
+            if labels.contains(&label) {
+                return Err(Error {
+                    at,
+                    msg: "this label is already used in this function".into(),
+                });
+            }
+            self.expect(":")?;
             labels.push(label);
             exprs.push(self.expr()?);
         }
@@ -389,7 +423,7 @@ impl Parser {
         self.expect("{")?;
         let mut lets = Vec::new();
         while self.eat("let") {
-            let name = self.ident()?;
+            let name = self.new_name(false)?;
             self.expect(":")?;
             let ty = self.ty()?;
             self.expect("=")?;

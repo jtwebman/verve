@@ -1,0 +1,5 @@
+// expect-error: write `newBalance`, not `new_balance`
+fn f(x: i64) -> i64 {
+    let new_balance: i64 = x;
+    new_balance
+}

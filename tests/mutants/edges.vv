@@ -1,14 +1,14 @@
 // verve mutants edge cases: f rests on a broken callee (conditional), big uses i64::MAX.
 fn g(x: i64) -> i64
-    requires x >= 0 && x <= 10
-    ensures result == x
+    requires r0: x >= 0 && x <= 10
+    ensures e0: result == x
 { x + 1 }
 
 fn f(x: i64) -> i64
-    requires x >= 0 && x <= 10
-    ensures result == x
+    requires r0: x >= 0 && x <= 10
+    ensures e0: result == x
 { g(x) }
 
 fn big() -> i64
-    ensures result >= 0
+    ensures e0: result >= 0
 { 9223372036854775807 }

@@ -2,11 +2,10 @@
 type Cents = i64;
 
 fn withdraw(balance: Cents, amount: Cents) -> (bool, Cents)
-    requires amount > 0
-    requires balance >= -5000
-    ensures result.0 == (balance - amount >= -5000)
-    ensures result.0 ==> result.1 == balance - amount
-    ensures !result.0 ==> result.1 == balance
+    requires positive: amount > 0
+    ensures acceptExactlyWithinLimit: result.0 == (balance - amount >= -5000)
+    ensures exactDebit: result.0 ==> result.1 == balance - amount
+    ensures rejectUnchanged: !result.0 ==> result.1 == balance
 {
     if balance >= amount - 5000 {
         (true, balance - amount)

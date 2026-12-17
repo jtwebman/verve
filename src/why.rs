@@ -321,7 +321,7 @@ pub fn cmd_impact(file: &str, func: &str, clause: &str, as_json: bool) -> i32 {
         (_, Some(i)) => (&g.ensures[i], false, i),
         _ => {
             eprintln!(
-                "`{func}` has no clause `{clause}` (names look like `requires[0]` or `ensures.label`)"
+                "`{func}` has no clause `{clause}` (names look like `requires.r0` or `ensures.label`)"
             );
             return 2;
         }

@@ -1,4 +1,4 @@
 // expect: f=disproven
-fn f(p: (i64, i64), p_0: i64) -> i64
-    requires p_0 == 5
+fn f(p: (i64, i64), p0: i64) -> i64
+    requires r0: p0 == 5
 { p.0 + 1 }

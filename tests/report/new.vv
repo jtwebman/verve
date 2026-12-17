@@ -3,17 +3,17 @@ type Cents = i64;
 
 fn withdraw(balance: Cents, amount: Cents) -> (bool, Cents)
     requires positive: amount > 0
-    requires start_ok: balance >= -5000
-    ensures accept_exactly_within_limit: result.0 == (balance - amount >= -5000)
-    ensures debit_on_accept: result.0 ==> result.1 == balance - amount
-    ensures reject_unchanged: !result.0 ==> result.1 == balance
+    requires startOk: balance >= -5000
+    ensures acceptExactlyWithinLimit: result.0 == (balance - amount >= -5000)
+    ensures debitOnAccept: result.0 ==> result.1 == balance - amount
+    ensures rejectUnchanged: !result.0 ==> result.1 == balance
 {
     if balance >= amount - 5000 { (true, balance - amount) } else { (false, balance) }
 }
 
-fn take_ten(balance: Cents) -> (bool, Cents)
-    requires balance >= 0
-    ensures !result.0 ==> result.1 == balance
+fn takeTen(balance: Cents) -> (bool, Cents)
+    requires r0: balance >= 0
+    ensures e0: !result.0 ==> result.1 == balance
 {
     withdraw(balance, 1000)
 }

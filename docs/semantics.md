@@ -30,7 +30,8 @@ This is the meaning `verve check`, the interpreter and every backend must agree 
 
 - No recursion: the call graph must have no cycles. So every program terminates.
 - A call must be proven to meet every `requires` clause of the callee, on the path where the call runs. The clauses are checked in order and a call stops at the first broken one, so each may assume the earlier ones held.
-- A clause may have a label (`ensures name: expr`), unique among that function's `requires` or `ensures`. Obligations are named by label (`f.ensures.name`) or, without one, by position (`f.ensures[0]`). A second call to the same function in one body is `call(g)#2`, and so on. Labels keep names stable when clauses are added or reordered.
+- Names of functions, parameters, `let`s and labels are camelCase and type names PascalCase, with no `_`; `verve check` rejects others and suggests the fix.
+- Every clause has a label (`ensures name: expr`), unique among that function's `requires` or `ensures`. Obligations are named by label (`f.ensures.name`). A second call to the same function in one body is `call(g)#2`, and so on. Labels keep names stable when clauses are added or reordered.
 - After a call, the caller knows only the callee's `ensures` (with its `requires` true). It never sees the callee's code. Changing a callee's body without changing its contract can't break a caller's proof.
 - Calls aren't allowed in contracts yet.
 

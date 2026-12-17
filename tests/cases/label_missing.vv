@@ -1,0 +1,4 @@
+// expect-error: expected a label before the clause
+fn f(x: i64) -> i64
+    ensures result == x
+{ x }

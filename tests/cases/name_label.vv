@@ -1,0 +1,4 @@
+// expect-error: write `startOk`, not `start_ok`
+fn f(x: i64) -> i64
+    requires start_ok: x >= 0
+{ x }

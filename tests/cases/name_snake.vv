@@ -1,0 +1,2 @@
+// expect-error: names are camelCase without `_`: write `takeTen`, not `take_ten`
+fn take_ten(x: i64) -> i64 { x }

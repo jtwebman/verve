@@ -1,5 +1,5 @@
 // expect: f=vacuous
 fn f(p: (i64, i64)) -> i64
-    requires p.0 > 9223372036854775807
-    ensures result == 42
+    requires r0: p.0 > 9223372036854775807
+    ensures e0: result == 42
 { 0 }
