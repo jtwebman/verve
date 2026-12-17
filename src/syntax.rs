@@ -96,6 +96,8 @@ pub struct Func {
     pub ensures_labels: Vec<Option<String>>,
     pub body: Expr,
     pub lo: usize,
+    /// End of the signature and contract: the last token before the body.
+    pub head_hi: usize,
 }
 
 impl Func {
@@ -349,6 +351,7 @@ impl Parser {
             labels.push(label);
             exprs.push(self.expr()?);
         }
+        let head_hi = self.prev_end();
         let body = self.block()?;
         Ok(Func {
             name,
@@ -360,6 +363,7 @@ impl Parser {
             ensures_labels,
             body,
             lo,
+            head_hi,
         })
     }
 

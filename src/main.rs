@@ -1,5 +1,6 @@
 mod check;
 mod compare;
+mod context;
 mod interp;
 mod mutants;
 mod prove;
@@ -18,6 +19,7 @@ const USAGE: &str = "usage:
   verve obligations FILE FUNC                           list a function's proof obligations
   verve compare OLD NEW [FUNC] [--json]                 how contracts changed; without FUNC, all of OLD's
   verve report OLD NEW [--json]                         change report: contracts, callers, behavior, proofs
+  verve context FILE FUNC [--budget=N] [--json]         what to read to work on FUNC, within N tokens
   verve mutants FILE FUNC [--json]                      break FUNC's code; list changes its contract misses
   verve learn [TOPIC]                                   print the language card";
 
@@ -26,6 +28,11 @@ const CARD: &str = include_str!("../docs/card.md");
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let flag = |f: &str| args.iter().any(|a| a == f);
+    // `--name=value` options.
+    let value = |k: &str| {
+        args.iter()
+            .find_map(|a| a.strip_prefix(k).and_then(|v| v.strip_prefix('=')))
+    };
     let pos: Vec<&str> = args
         .iter()
         .filter(|a| !a.starts_with("--"))
@@ -41,6 +48,14 @@ fn main() {
         ["run", file, func, rest @ ..] => cmd_run(file, func, rest),
         ["holes", file] => cmd_holes(file, flag("--json")),
         ["obligations", file, func] => cmd_obligations(file, func),
+        ["context", file, func] => match value("--budget").map(str::parse::<usize>) {
+            None => context::cmd_context(file, func, 4000, flag("--json")),
+            Some(Ok(budget)) => context::cmd_context(file, func, budget, flag("--json")),
+            Some(Err(_)) => {
+                eprintln!("--budget=N needs a whole number of tokens");
+                2
+            }
+        },
         ["mutants", file, func] => mutants::cmd_mutants(file, func, flag("--json")),
         ["report", old, new] => compare::cmd_report(old, new, flag("--json")),
         ["compare", old, new] => compare::cmd_compare(old, new, None, flag("--json")),

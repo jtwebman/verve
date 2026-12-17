@@ -1105,3 +1105,198 @@ fn mutants_point_at_missing_rules() {
         "9223372036854775807 -> 9223372036854775806"
     );
 }
+
+/// `verve context`: the function, its open obligations, callee contracts (never bodies) and
+/// callers, within a token budget; what doesn't fit is listed by name.
+#[test]
+fn context_within_budget() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/report/new.vv");
+    let run = |func: &str, budget: &str| {
+        let out = Command::new(BIN)
+            .arg("context")
+            .arg(&file)
+            .args([func, budget, "--json"])
+            .env("VERVE_EVIDENCE", scratch("context"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let kinds = |r: &Value, list: &str| -> Vec<(String, String)> {
+        r[list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| {
+                (
+                    i["kind"].as_str().unwrap().into(),
+                    i["name"].as_str().unwrap().into(),
+                )
+            })
+            .collect()
+    };
+    let r = run("take_ten", "--budget=4000");
+    let all = kinds(&r, "items");
+    assert!(all.contains(&("callee".into(), "withdraw".into())), "{r:#}");
+    assert!(
+        all.contains(&("open".into(), "take_ten.ensures[0].premise".into())),
+        "{r:#}"
+    );
+    let text = r["items"].to_string();
+    assert!(
+        text.contains("accept_exactly_within_limit"),
+        "callee contract shown"
+    );
+    assert!(
+        !text.contains("amount - 5000"),
+        "callee body never shown: {r:#}"
+    );
+    assert_eq!(r["left_out"], json!([]));
+
+    assert!(r["tokens"].as_u64() <= Some(4000) && r["over_budget"] == false);
+
+    // The budget holds for the real plain-text output (about 4 characters a token).
+    let plain = |budget: &str| {
+        let out = Command::new(BIN)
+            .arg("context")
+            .arg(&file)
+            .args(["take_ten", budget])
+            .env("VERVE_EVIDENCE", scratch("context-plain"))
+            .output()
+            .unwrap();
+        out.stdout.len().div_ceil(4)
+    };
+    for budget in [100, 150, 4000] {
+        assert!(
+            plain(&format!("--budget={budget}")) <= budget,
+            "budget {budget}"
+        );
+    }
+
+    let r = run("take_ten", "--budget=100");
+    assert_eq!(
+        kinds(&r, "items")[0],
+        ("contract".into(), "take_ten".into())
+    );
+    assert!(
+        kinds(&r, "left_out").contains(&("callee".into(), "withdraw".into())),
+        "{r:#}"
+    );
+    assert!(
+        r["tokens"].as_u64() <= Some(100) && r["over_budget"] == false,
+        "{r:#}"
+    );
+    // Too small even for the contract: it still goes in, and the output says so.
+    let r = run("take_ten", "--budget=0");
+    assert_eq!(kinds(&r, "items"), [("contract".into(), "take_ten".into())]);
+    assert_eq!(r["over_budget"], true);
+
+    let r = run("withdraw", "--budget=4000");
+    assert!(
+        kinds(&r, "items")
+            .iter()
+            .any(|(k, n)| k == "caller" && n.starts_with("take_ten:"))
+    );
+
+    // A callee's contract never carries text from its body, not even a comment.
+    let tmp = scratch("context-comment");
+    let file2 = tmp.join("c.vv");
+    std::fs::write(
+        &file2,
+        "fn g(x: i64) -> i64\n    ensures result == x\n{ // secret plan\n    x\n}\n\
+         fn k(x: i64) -> i64 // a { in a comment\n    ensures if x > 0 { result == x } else { true }\n{ x }\n\
+         fn h(x: i64) -> i64 {\n    // also secret\n    k(g(x))\n}\n",
+    )
+    .unwrap();
+    let out = Command::new(BIN)
+        .arg("context")
+        .arg(&file2)
+        .args(["h", "--json"])
+        .env("VERVE_EVIDENCE", &tmp)
+        .output()
+        .unwrap();
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let callee = |name: &str| {
+        r["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["kind"] == "callee" && i["name"] == name)
+            .unwrap()["text"]
+            .clone()
+    };
+    assert_eq!(callee("g"), "fn g(x: i64) -> i64\n    ensures result == x");
+    // Braces in a comment or inside a clause don't cut the contract short.
+    assert_eq!(
+        callee("k"),
+        "fn k(x: i64) -> i64 // a { in a comment\n    ensures if x > 0 { result == x } else { true }"
+    );
+    assert_eq!(r["items"][0]["text"], "fn h(x: i64) -> i64");
+
+    // A failure inside a callee is named, not shown; a short item that costs less than its
+    // left-out line is kept.
+    std::fs::write(
+        &file2,
+        "fn g() -> i64 { 42 / 0 }\nfn f() -> i64\n    ensures false\n{ g() }\nfn t() -> i64 { todo }\n",
+    )
+    .unwrap();
+    let ctx = |func: &str, budget: &str| {
+        Command::new(BIN)
+            .arg("context")
+            .arg(&file2)
+            .args([func, budget])
+            .env("VERVE_EVIDENCE", &tmp)
+            .output()
+            .unwrap()
+            .stdout
+    };
+    let text = String::from_utf8(ctx("f", "--budget=4000")).unwrap();
+    assert!(
+        text.contains("fails inside `g`") && !text.contains("42 / 0"),
+        "{text}"
+    );
+    let small = ctx("t", "--budget=22");
+    assert!(
+        small.len().div_ceil(4) <= 22,
+        "{}",
+        String::from_utf8_lossy(&small)
+    );
+    assert!(!String::from_utf8_lossy(&small).contains("left out"));
+
+    // Byte-exact choices: omitting the body fits exactly where keeping it wouldn't.
+    std::fs::write(
+        &file2,
+        "fn ff() -> i64 { if true {todo}else{0} }\nfn g() -> i64 { ff() }\n",
+    )
+    .unwrap();
+    assert!(ctx("ff", "--budget=34").len().div_ceil(4) <= 34);
+    // Many callers: the left-out lines shrink to one line of counts to fit.
+    let mut many = String::from("fn h(x: i64) -> i64\n    requires x >= 0 && x <= 10\n{ x }\n");
+    for i in 0..40 {
+        many += &format!("fn c{i}(x: i64) -> i64\n    requires x >= 0 && x <= 10\n{{ h(x) }}\n");
+    }
+    std::fs::write(&file2, many).unwrap();
+    let out = String::from_utf8(ctx("h", "--budget=60")).unwrap();
+    assert!(out.len().div_ceil(4) <= 60, "{out}");
+    assert!(out.contains("caller (use --json for names)"), "{out}");
+
+    // Naming one left-out item can be shorter than the count line: both are weighed.
+    std::fs::write(
+        &file2,
+        "fn f() -> i64 { g() }\nfn g() -> i64\n    ensures result == 0\n{ 0 }\n",
+    )
+    .unwrap();
+    let out = String::from_utf8(ctx("f", "--budget=23")).unwrap();
+    assert!(
+        out.len().div_ceil(4) <= 23 && !out.contains("over budget"),
+        "{out}"
+    );
+    // A bad budget is a usage error, not the default.
+    let bad = Command::new(BIN)
+        .arg("context")
+        .arg(&file2)
+        .args(["f", "--budget=-1"])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+}
