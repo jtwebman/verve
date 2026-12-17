@@ -1,4 +1,4 @@
-// expect: half=proven avg=proven split=proven by_zero=disproven min_div=disproven rem_sign=proven wrong_half=disproven rem_by_zero=disproven
+// expect: half=proven avg=proven split=proven by_zero=disproven min_div=disproven rem_sign=proven wrong_half=disproven rem_by_zero=disproven neg_half=proven min_rem=proven guarded=proven percent=proven
 fn half(x: i64) -> i64
     ensures result + result == x || result + result + 1 == x || result + result - 1 == x
 { x / 2 }
@@ -33,3 +33,23 @@ fn wrong_half(x: i64) -> i64
 fn rem_by_zero(x: i64) -> i64
     requires x > 5
 { 10 % (x - x) }
+
+fn neg_half(x: i64) -> i64
+    requires x == -7
+    ensures result == -3
+{ x / 2 }
+
+fn min_rem(x: i64) -> i64
+    requires x == -9223372036854775808
+    ensures result == 0
+{ x % -1 }
+
+fn guarded(x: i64, y: i64) -> i64 {
+    if y != 0 { x % y } else { 0 }
+}
+
+fn percent(amount: i64, pct: i64) -> i64
+    requires amount >= 0 && amount <= 1000000000000
+    requires pct >= 0 && pct <= 100
+    ensures result >= 0 && result <= amount
+{ amount * pct / 100 }

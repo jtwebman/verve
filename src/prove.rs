@@ -121,18 +121,13 @@ pub fn prove(t: &Tools, smt: &str) -> Outcome {
     // a proof, which Carcara rejects as a sort error. Without it, cvc5 often finds a proof that
     // checks. Carcara still judges every proof, so this only ever turns `unsupported` into a
     // checked `proven`.
+    // `--arith-prop=none` helps the same way for some nonlinear goals (cvc5 issue #13214).
     if let Outcome::Unsupported(_) = first {
-        let second = solve(
-            t,
-            &h,
-            &problem,
-            &proof,
-            &model,
-            &note,
-            &["--simplification=none"],
-        );
-        if let Outcome::Proven { .. } = second {
-            return second;
+        for extra in ["--simplification=none", "--arith-prop=none"] {
+            let again = solve(t, &h, &problem, &proof, &model, &note, &[extra]);
+            if let Outcome::Proven { .. } = again {
+                return again;
+            }
         }
     }
     first
