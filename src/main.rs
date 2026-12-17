@@ -84,10 +84,29 @@ fn cmd_learn(topic: &str) -> i32 {
     }
 }
 
+/// A command-line value: `5`, `true`, or a pair `(a,b)` (pairs nest).
 fn parse_val(s: &str, ty: &Ty) -> Option<Val> {
+    let s = s.trim();
     match ty {
         Ty::Bool => s.parse().ok().map(Val::Bool),
-        Ty::Pair(..) => None,
+        Ty::Pair(ta, tb) => {
+            let inner = s.strip_prefix('(')?.strip_suffix(')')?;
+            // Split at the comma that isn't inside a nested pair.
+            let mut depth = 0;
+            let at = inner.char_indices().find_map(|(i, c)| {
+                match c {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    ',' if depth == 0 => return Some(i),
+                    _ => {}
+                }
+                None
+            })?;
+            Some(Val::Pair(
+                Box::new(parse_val(&inner[..at], ta)?),
+                Box::new(parse_val(&inner[at + 1..], tb)?),
+            ))
+        }
         _ => s.parse::<i64>().ok().map(|n| Val::Int(n as i128)),
     }
 }

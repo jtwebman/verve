@@ -56,4 +56,4 @@ fn withdraw(balance: Cents, amount: Cents) -> (bool, Cents)
 
 - `verve check FILE --json` reports each obligation: `proven` (checked proof), `disproven` (with `inputs` and `actual`; `replayed: true` means the interpreter reproduced it, `replayed: false` means it holds only through a callee's contract), `unknown`, `unsupported`, `vacuous` (no input meets `requires`), plus `hole`.
 - A function is `conditional` when it is proven but calls code that isn't.
-- To fix a replayed `disproven` result: run the `inputs` through `verve run FILE FUNC ARGS...`, then fix the code. For `replayed: false`, strengthen the callee's `ensures` (or fix a callee that breaks it). Change a contract only if the human approved that rule change.
+- To fix a replayed `disproven` result: run the `inputs` through `verve run FILE FUNC ARGS...` (a pair is written `(a,b)`), then fix the code. For `replayed: false`, strengthen the callee's `ensures` (or fix a callee that breaks it). Change a contract only if the human approved that rule change.

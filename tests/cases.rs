@@ -344,3 +344,66 @@ fn replay_rejects_wrong_span() {
         "{outer}"
     );
 }
+
+/// `verve run` takes pairs as `(a,b)` and reproduces a reported overflow.
+#[test]
+fn run_accepts_pairs() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cases/pair_name_clash.vv");
+    let run = |args: &[&str]| {
+        Command::new(BIN)
+            .arg("run")
+            .arg(&file)
+            .arg("f")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let ok = run(&["(1, 0)", "5"]);
+    assert_eq!(String::from_utf8_lossy(&ok.stdout).trim(), "2");
+    let over = run(&["(9223372036854775807,0)", "5"]);
+    assert!(String::from_utf8_lossy(&over.stderr).contains("overflow"));
+    assert_ne!(run(&["(1,)", "5"]).status.code(), Some(0));
+}
+
+/// A stored vacuity model with an input outside i64 must not count as "some input meets `requires`".
+#[test]
+fn vacuity_rejects_out_of_range_models() {
+    let dir = scratch("vacuity-forged");
+    let file = dir.join("f.vv");
+    std::fs::write(
+        &file,
+        "fn f(p: (i64, i64)) -> i64\n    requires p.0 > 5\n{ 0 }\n",
+    )
+    .unwrap();
+    let ev = dir.join("ev");
+    let (code, r, _) = check(&file, &ev, &[]);
+    assert_eq!(code, 0, "{r:#}");
+    // An ok vacuity check isn't listed; its model is the only one in the evidence store.
+    let models: Vec<PathBuf> = std::fs::read_dir(&ev)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "model"))
+        .collect();
+    assert_eq!(models.len(), 1, "{models:?}");
+    let h = models[0].file_stem().unwrap().to_str().unwrap();
+    let smt = std::fs::read_to_string(ev.join(format!("{h}.smt2"))).unwrap();
+    let names: Vec<&str> = smt
+        .lines()
+        .filter_map(|l| l.strip_prefix("(declare-const "))
+        .filter_map(|r| r.split_whitespace().next())
+        .collect();
+    let model: String = names
+        .iter()
+        .map(|n| format!("(define-fun {n} () Int 9223372036854775808)\n"))
+        .collect();
+    std::fs::write(ev.join(format!("{h}.model")), format!("sat\n(\n{model})\n")).unwrap();
+    let (code, r, _) = check(&file, &ev, &["--no-solver"]);
+    assert_ne!(code, 0, "{r:#}");
+    let vac = r["obligations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["obligation"] == "f.requires")
+        .expect("vacuity check must be reported once it isn't ok");
+    assert!(vac["status"] == "unknown", "{vac}");
+}
