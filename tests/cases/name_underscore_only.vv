@@ -1,0 +1,2 @@
+// expect-error: write `name`, not `_`
+fn f(_: i64) -> i64 { 1 }

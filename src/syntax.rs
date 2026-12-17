@@ -122,7 +122,7 @@ fn bad_name(s: &str, upper: bool) -> Option<String> {
     let mut up = upper;
     for c in s.chars() {
         if c == '_' {
-            up = !fixed.is_empty();
+            up = upper || !fixed.is_empty();
         } else if up {
             fixed.extend(c.to_uppercase());
             up = false;
@@ -131,6 +131,9 @@ fn bad_name(s: &str, upper: bool) -> Option<String> {
         } else {
             fixed.push(c);
         }
+    }
+    if fixed.is_empty() {
+        fixed = if upper { "Name" } else { "name" }.into();
     }
     let kind = if upper {
         "type names are PascalCase"
