@@ -32,8 +32,8 @@ jobs:
         run: |
           cargo install --locked --root ~/.local --git https://github.com/ufmg-smite/carcara --rev "$CARCARA_MAIN" carcara
           mv ~/.local/bin/carcara ~/.local/bin/carcara-main
-          # 1.1.0's lockfile pins gmp-mpfr-sys 1.6.1, whose GMP configure fails on current gcc; let cargo pick a newer 1.6.x.
-          cargo install --root ~/.local --git https://github.com/ufmg-smite/carcara --tag "$CARCARA_OLD" carcara-cli
+          # 1.1.0 pins gmp-mpfr-sys 1.6.1, whose GMP configure fails under gcc's C23 default.
+          CFLAGS=-std=gnu17 cargo install --locked --root ~/.local --git https://github.com/ufmg-smite/carcara --tag "$CARCARA_OLD" carcara-cli
 
       - name: Install cvc5
         run: |
