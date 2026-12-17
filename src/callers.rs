@@ -51,7 +51,7 @@ pub fn cmd_callers(file: &str, func: &str, as_json: bool) -> i32 {
                         return json!({"clause": clause, "status": "unchecked", "message": why});
                     };
                     let mut v = json!({"clause": clause, "obligation": o["obligation"], "status": o["status"]});
-                    for k in ["inputs", "actual", "message"] {
+                    for k in ["inputs", "actual", "replayed", "message"] {
                         if !o[k].is_null() {
                             v[k] = o[k].clone();
                         }

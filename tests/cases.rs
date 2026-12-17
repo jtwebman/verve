@@ -1776,7 +1776,7 @@ fn callers_lists_each_call() {
     std::fs::write(
         &file,
         "fn h(x: i64) -> i64\n    requires pos: x > 0\n    requires x < 100\n{ x }\n\
-         fn f(x: i64) -> i64\n    requires x > 0 && x < 50\n{ h(x) + h(x + 1) }\n\
+         fn f(x: i64) -> i64\n    requires x > 0 && x < 50\n{ h(x) + h(x + 1) + h(x + 60) }\n\
          fn g(x: i64) -> i64\n{ h(x) }\n\
          fn k(x: i64) -> i64\n{ x }\n\
          fn m(x: i64) -> i64\n{ h(x) + todo }\n",
@@ -1818,19 +1818,25 @@ fn callers_lists_each_call() {
         vec![
             json!(["f", "h(x)", both("proven")]),
             json!(["f", "h(x + 1)", both("proven")]),
+            json!([
+                "f",
+                "h(x + 60)",
+                [["requires.pos", "proven"], ["requires[1]", "disproven"]]
+            ]),
             json!(["g", "h(x)", both("disproven")]),
             // A caller with a hole isn't checked yet: each clause says so.
             json!(["m", "h(x)", both("unchecked")]),
         ]
     );
     assert!(
-        sites[3]["requires"][0]["message"]
+        sites[4]["requires"][0]["message"]
             .as_str()
             .unwrap()
             .contains("has a hole")
     );
     // A broken call carries the input that breaks it.
-    assert_eq!(sites[2]["requires"][0]["inputs"], json!({"x": 0}));
+    assert_eq!(sites[3]["requires"][0]["inputs"], json!({"x": 0}));
+    assert_eq!(sites[3]["requires"][0]["replayed"], json!(true));
     assert_eq!(run("k"), (Some(0), Some(json!([]))));
     assert_eq!(run("nope").0, Some(2));
 }
