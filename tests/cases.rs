@@ -131,3 +131,18 @@ fn evidence_replay_and_mismatch() {
     let rejected = report["obligations"].as_array().unwrap().iter().filter(|o| o["message"].as_str().is_some_and(|m| m.contains("stored evidence rejected"))).count();
     assert_eq!(rejected, 1, "{report:#}");
 }
+
+/// Every ```verve block in the language card must fully prove (the card is what a fresh model learns from).
+#[test]
+fn card_examples_prove() {
+    let card = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/card.md")).unwrap();
+    let dir = scratch("card");
+    let blocks: Vec<&str> = card.split("```verve\n").skip(1).map(|b| b.split("```").next().unwrap()).collect();
+    assert!(!blocks.is_empty(), "the card has no ```verve examples");
+    for (i, b) in blocks.iter().enumerate() {
+        let path = dir.join(format!("card{i}.vv"));
+        std::fs::write(&path, b).unwrap();
+        let (code, report, stderr) = check(&path, &dir.join("ev"), &[]);
+        assert_eq!(code, 0, "card example {i} must prove: {stderr}{report:#}");
+    }
+}

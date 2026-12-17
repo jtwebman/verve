@@ -34,7 +34,7 @@ fn name(a: A, b: B) -> R
 
 ## Example
 
-```
+```verve
 type Cents = i64;
 
 fn withdraw(balance: Cents, amount: Cents) -> (bool, Cents)

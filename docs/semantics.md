@@ -1,0 +1,52 @@
+# Verve semantics (verve-ir-0)
+
+This is the meaning `verve check`, the interpreter and every backend must agree on. When the meaning changes, `SEMANTICS` in `src/vc.rs` changes too, and every stored proof is rechecked.
+
+## Values and types
+
+- `bool`: `true` or `false`.
+- `i64`: whole numbers from -2^63 to 2^63 - 1.
+- A distinct type (`type Cents = i64;`) has the same values as `i64` but is a different type. Two different types never mix, and there are no implicit conversions.
+- `(A, B)`: a pair. `.0` and `.1` read its parts.
+- An integer literal has the type the context expects. With no expectation it is `i64`. A literal outside the `i64` range is a type error.
+
+## Two kinds of math
+
+- **Code** (function bodies) uses checked `i64`. The result of every `+`, `-`, `*` and unary `-` that runs must fit in `i64`. That's a proof obligation, checked on exactly the path where the operation runs. Code never wraps and never traps at run time, because a program only passes `verve check` after every such obligation is proven.
+- **Contracts** (`requires`, `ensures`) use exact math on unbounded integers. `balance - amount >= -5000` in a contract means the true mathematical difference, even where code would overflow.
+
+## Evaluation
+
+- Left to right. Function arguments are evaluated left to right, then the call happens.
+- `a && b` evaluates `b` only if `a` is true. `a || b` evaluates `b` only if `a` is false. `a ==> b` evaluates `b` only if `a` is true. An obligation inside `b` is only required on that path.
+- `if c { x } else { y }` evaluates `c`, then exactly one branch.
+- `let x: T = e;` evaluates `e` once and binds it.
+- Comparisons can't be chained (`a < b < c` is a syntax error).
+- `==` and `!=` compare `bool`s or integers of the same type.
+
+## Functions and calls
+
+- No recursion: the call graph must have no cycles. So every program terminates.
+- A call must be proven to meet every `requires` clause of the callee, on the path where the call runs.
+- After a call, the caller knows only the callee's `ensures` (with its `requires` true). It never sees the callee's code. Changing a callee's body without changing its contract can't break a caller's proof.
+- Calls aren't allowed in contracts yet.
+
+## Holes
+
+- `todo` is an expression of whatever type is expected there. Reaching it at run time is a failure.
+- A function containing `todo` is `hole`. A function that is proven but calls a `hole` or otherwise unproven function (directly or indirectly) is `conditional`. A release needs every function `proven`.
+
+## Results of `verve check`
+
+| Status | Meaning |
+|---|---|
+| `proven` | An independent checker (Carcara) accepted a complete proof for this exact obligation. |
+| `disproven` | A concrete input breaks the obligation. `replayed: true` means the interpreter reproduced it. `replayed: false` means it only follows from a callee's contract being too weak. |
+| `unknown` | No answer (timeout, no stored evidence with the solver off, or a counterexample that didn't replay). Never treated as a bug or as a proof. |
+| `unsupported` | The solver or checker can't handle this proof (for example, a rewrite rule missing from the trusted rules file). |
+| `vacuous` | No input satisfies `requires`, so every other claim holds trivially. Treated as a failure. |
+| `hole` / `conditional` | See above. |
+
+## Evidence
+
+Each obligation is one SMT-LIB problem. Its hash covers the semantics version and the exact problem text. A stored proof is only ever checked against the obligation generated right now, so a proof for anything else fails. Stored counterexample models are always replayed in the interpreter, so they need no trust.
