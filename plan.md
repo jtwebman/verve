@@ -8,13 +8,13 @@ A low-level language that AI writes and humans never read. Humans give intent in
 
 Humans ask the AI what a program does, why, and which guarantees survived a change. The hardest problem: the AI proving the *wrong* spec.
 
-A second hypothesis is that an AI can safely change a program equivalent to a million lines of code while reading only the relevant contracts, decisions and implementations. Measure how much context each change needs as the program grows.
+Second hypothesis: an AI can safely change a million-line program while reading only the contracts, decisions and code that matter. We measure how much context each change needs as the program grows.
 
 ## First demo (end of M3)
 
-One pure withdrawal function, integer cents, run on the interpreter. Assume a valid account, a positive withdrawal and no fees.
+One pure withdrawal function, money in cents, run on the interpreter. Assume a valid account, a positive withdrawal and no fees.
 
-1. Human: "Accounts can't go negative." The AI confirms that taking $1 from $0 must fail and leave the balance alone. It also asks whether every withdrawal covered by the balance must succeed. For this demo the human says yes, giving us a complete baseline for comparison.
+1. Human: "Accounts can't go negative." The AI confirms that taking $1 from $0 must fail and leave the balance alone. It also asks: "Must every withdrawal the balance covers succeed?" The human says yes, which gives a complete baseline.
 2. Human: "Let people overdraft $50." The AI points out that a $50 floor alone still lets the program reject every overdraft. A balance of zero or more passes both rules.
 3. The AI asks: "With $0 in the account, must a $1 withdrawal succeed?" If yes, the verifier shows the conflict: success leaves −$1, which breaks the first rule.
 4. The human approves replacing the old rule. New contract: succeed exactly when the new balance would be −$50 or more. Success takes the full amount. Rejection changes nothing.
@@ -34,13 +34,13 @@ Passes when the interpreter matches the table, the checker proves the contract f
 | Topic | Decision |
 |---|---|
 | Compiler | Rust first. Later, rewrite it in Verve and prove it. |
-| Proofs | cvc5 with Alethe certificates, checked by Carcara at first. M1 results decide which proof rules our own small kernel must check. |
-| Targets | Wasm, x86-64 and arm64 from the start, built together in one milestone (own Wasm emitter, Cranelift for native). JS and JVM maybe later. |
-| Local storage | SQLite on each machine. Editing, history, builds and verification work offline. |
-| Collaboration | Optional Verve server backed by PostgreSQL. Start in Rust and aim to run the server in Verve later. |
-| Version control | Git for developing the compiler and tools. Verve programs use immutable graph objects, native revisions and isolated drafts. |
-| English interface | The AI drives a deterministic CLI. An MCP server can wrap the same commands later. |
-| Memory | Ownership, limited borrowing and typed slices with proven bounds. Arenas maybe later, as an allocation strategy. |
+| Proofs | cvc5 with Alethe certificates, checked by Carcara at first. M1 decides which proof rules our own small kernel must check. |
+| Targets | Wasm, x86-64 and arm64 built together in one milestone (own Wasm emitter, Cranelift for native). JS and JVM maybe later. |
+| Storage | SQLite on each machine. Everything works offline. A team server is "Later." |
+| Version control | Git for the compiler and tools. Verve programs use immutable graph objects, revisions and drafts. |
+| English interface | The AI drives a deterministic CLI. An MCP server can wrap it later. |
+| Numbers | Fixed-width ints and exact decimals. No floats in the core language. |
+| Memory | Ownership, limited borrowing and typed slices with proven bounds. Arenas maybe later. |
 | Recursion | None at first. Revisit structural recursion when self-hosting needs it. |
 
 ## From English to binary
@@ -67,15 +67,21 @@ Before it changes an approved rule, the AI raises unclear cases, conflicts and w
 - no rule is true only because its "if" part can never happen,
 - old and new contracts are compared on the same inputs.
 
-It shows a concrete counterexample when it can, and it keeps the original request plus the decision that replaced it.
+It shows a concrete counterexample when it can, and keeps the original request plus the decision that replaced it.
 
-Every function declares `requires`, `ensures` and `needs` (effects). Start with pure functions. Control flow is structured only (`block`, `loop`, `if`, `break`). Loops need an `invariant` and a `decreases` measure. Fixed-width ints (8 to 64 bits, signed and unsigned) need overflow proofs. The withdrawal spec uses math integers, so even a rejected request can be evaluated without wrapping.
+Every function declares `requires`, `ensures` and `needs` (effects). Start with pure functions. Control flow is structured only (`block`, `loop`, `if`, `break`). Loops need an `invariant` and a `decreases` measure.
 
-### Types and execution
+### Types and numbers
 
-Give domain values distinct types even when their machine representation is identical. Passing a `CustomerId` where an `AccountId` is required must fail at type checking. Start with distinct types such as `Cents` in M2. Add refinements such as positive withdrawal amounts in M6. Keep changeable business rules like the overdraft limit in named contracts.
+- **Distinct domain types.** `CustomerId` and `AccountId` can't be swapped, even if both are `u64`. Refinements like "positive amount" come in M6. Changeable business rules, like the overdraft limit, live in named contracts.
+- **Ints:** 8 to 64 bits, signed and unsigned. Overflow is a proof obligation.
+- **Decimals:** `dec(precision, scale)`, like SQL `NUMERIC`. Stored as a scaled integer, so proofs stay in integer math. Any operation that can lose digits (division, lowering scale, currency conversion) must name its rounding mode. `Money` is a distinct type over a decimal with its currency.
+- **No floats in the core.** Floats are inexact, hard to prove things about, and wrong for money. If a real need shows up (ML, graphics, audio, physics), add `f32`/`f64` as an opt-in with error bounds in the spec. JSON numbers parse to decimals.
+- **Strings and bytes** come in M6: UTF-8 strings with proven valid encoding, and byte slices.
 
-The IR semantics define evaluation order, conversions, overflow, division by zero, signed division overflow, shifts, failure and termination. The reference interpreter implements those rules. Define initialization and aliasing before introducing memory. Pure functions must agree on all targets. For effects, define the allowed scheduling behavior and record external inputs and scheduling choices so a failing run can be replayed.
+### Exact semantics
+
+The IR defines evaluation order, conversions, overflow, division by zero, signed division overflow, shifts, rounding, failure and termination. The interpreter implements exactly those rules, and pure functions must give the same result on every target. Initialization and aliasing are defined before memory arrives. For effects, the allowed scheduling is defined, and external inputs and scheduling choices are recorded, so any failing run can be replayed.
 
 ## What a proof covers
 
@@ -85,13 +91,13 @@ The IR semantics define evaluation order, conversions, overflow, division by zer
 | The IR meets the contract | We trust the IR semantics, type checker, condition generator and proof checker. Each certificate is checked against the exact obligation for this IR and contract. |
 | The binary does what the IR says | At first we trust the backends, runtime and hardware, and compare every target with the interpreter. Later, translation validation proves each compiled function matches its IR. |
 
-Only a complete, independently checked proof earns `proven`. Neither the AI nor the solver can grant it. `runtime-checked` and `assumed` facts are reported separately, with their dependencies. A timeout, unsupported step or partial certificate leaves an obligation unresolved. `verve check` reports the counts, and the AI explains assumptions and open obligations in English. A fully proven build has every reachable obligation proven.
+Only a complete, independently checked proof earns `proven`. Neither the AI nor the solver can grant it. `runtime-checked` and `assumed` facts are reported separately, with their dependencies. A fully proven build has every reachable obligation proven.
 
 ## How an AI works on a program
 
-### Diagnostics and incomplete programs
+### Diagnostics
 
-Give each obligation a stable reference. `verve check --json` reports the revision, function, obligation, relevant expression, related intent and dependencies. Include a concrete input, expected behavior and observed result whenever the interpreter can reproduce a failure. For example, using a strict comparison at the overdraft boundary should produce a diagnostic like this.
+Every obligation has a stable reference. `verve check --json` gives the revision, function, obligation, expression, intent and dependencies, plus a concrete failing input when the interpreter can reproduce one. Example, for a `>` that should be `>=`:
 
 ```json
 {
@@ -108,38 +114,68 @@ Give each obligation a stable reference. `verve check --json` reports the revisi
 }
 ```
 
-Distinguish proof outcomes from specification problems. A failed proof search alone never establishes a bug.
-
-| Diagnostic | Meaning |
+| Status | Meaning |
 |---|---|
-| `proven` | An independent checker accepted the complete proof. |
-| `disproven` | A validated counterexample violates the obligation. |
-| `unknown` | Search timed out or returned no conclusive answer. |
-| `unsupported` | The verifier or checker lacks a required feature. |
-| `inconsistent` | The requirements conflict for an admissible case. |
-| `vacuous` | A rule holds only because its premise cannot occur. |
+| `proven` | An independent checker accepted the full proof. |
+| `disproven` | A checked counterexample breaks the obligation. |
+| `unknown` | The solver timed out or gave no answer. This is never treated as a bug. |
+| `unsupported` | The verifier or checker lacks a needed feature. |
+| `inconsistent` | Two requirements conflict for a valid input. |
+| `vacuous` | A rule holds only because its "if" part can't happen. |
 
-Allow typed holes in drafts. Use `verve holes`, `verve obligations withdraw` and `verve check --partial` to design contracts first and implement functions independently. Track every caller that depends on an unfinished contract. Its verification remains conditional until the implementation verifies. Reachable holes and conditional proofs block release.
+### Holes and context
 
-### Finding context and reusing code
+- **Typed holes.** Drafts can leave holes. `verve holes`, `verve obligations withdraw` and `verve check --partial` let the AI design contracts first and fill in bodies later. Callers of unfinished code stay "conditional." Reachable holes block release.
+- **Budgeted context.** `verve context withdraw --budget 4000` returns the body, types, contracts it depends on, what callers need, related decisions, examples and open obligations, all within the token budget. It lists what it left out, with references. The verifier always checks the full graph, whatever the AI read.
+- **Focused queries:** `verve why`, `callers`, `impact`, `guarantees`, `history`, `examples`.
+- **Proven standard library.** Start with checked math, decimals, min, max, clamp, ranges and common lemmas. Grow it with options, results, tuples, slices and collections. The AI can search it by the contract it needs.
 
-`verve context withdraw --budget 4000` returns the body, types, dependency contracts, caller requirements, relevant decisions, approved examples and open obligations within a token budget. Identify the revision and list omitted items with references for follow-up. The verifier always checks the full dependency graph regardless of the AI's reading budget.
+### Teaching a model Verve
 
-Support focused queries such as `verve why withdraw`, `verve callers withdraw`, `verve impact withdraw`, `verve guarantees Account`, `verve history overdraft_limit` and `verve examples withdraw`.
+No model has seen Verve. So we keep:
 
-Grow a proven standard library alongside the language. Begin with checked arithmetic, min, max, clamp, ranges and common proof lemmas. Add options, results, tuples, slices, collections and units as the IR grows. Search by desired contract and verify that a candidate's preconditions and guarantees fit the call site.
+- a **language card**, a short reference that fits in a few thousand tokens,
+- a set of **worked examples** (verified programs plus their English intent),
+- **diagnostics** good enough to teach by themselves.
 
-### Protecting approved requirements
+Test: a fresh model with only the card and examples must write and verify new programs. Track that pass rate for every model and every language change. The text-view benchmark (below) picks the syntax that makes this easiest.
 
-Keep the approved rules, examples and approval policy separate from draft edits. The human can set the policy in English. By default, agents may change implementations, improve proofs and add helpers. Only an authorized decision can narrow accepted inputs, weaken guarantees, drop requirements, edit approved examples, add assumptions, widen effects or replace proof with a runtime check. Agents cannot grant themselves exceptions.
+### Protecting approved rules
 
-Compare the candidate against the approved baseline, including reachable behavior and dependencies. Flag newly unreachable cases and unknown comparisons for review. Bind decisions to the actual rule changes and retain their history. Recheck the policy when integrating changes.
+Approved rules, examples and the approval policy are kept apart from draft edits. The human sets the policy in English. By default, agents may change code, improve proofs and add helpers. Only an approved decision can:
 
-Each change report lists added, removed and preserved guarantees, changed behavior, affected callers, proof reuse and open obligations. Distinguish proved differences, replayed examples and AI interpretations. For the demo, show the exact withdrawal range that changes, the preserved rejection behavior and the approval replacing the nonnegative balance rule.
+- narrow accepted inputs or weaken guarantees,
+- drop requirements or edit approved examples,
+- add assumptions or widen effects,
+- swap a proof for a runtime check.
+
+Agents can't grant themselves exceptions. Every change report lists added, removed and kept guarantees, changed behavior, affected callers, reused proofs and open obligations. It marks which differences are proven, which come from replayed examples, and which are the AI's reading.
+
+### Calling existing code
+
+Real programs need TLS, crypto, syscalls and database drivers. Verve calls C-ABI code (C, Rust and system libraries) through **foreign functions**:
+
+- Each one declares a contract and its effects, and is labeled `assumed`.
+- Calls are checked at the boundary where cheap: lengths, null, valid UTF-8, error codes.
+- Every `assumed` contract appears in the trust report, and adding one needs approval.
+- Wasm uses imports, and native targets link normally.
+
+Over time, replace assumed libraries with proven Verve ones, most important first.
+
+### Proven safety limits
+
+When no human reads code, the dangerous bugs are leaks and runaway costs. So contracts can also state:
+
+- **Information flow:** data labels like `secret` or `pii`, with proof that labeled data never reaches logs, network or storage unless a declared path allows it.
+- **Resource bounds:** upper limits on allocations, loop iterations and calls per request, proven like any other obligation.
+
+### Answering questions about a running program
+
+Humans will ask "why was account 42 rejected yesterday?" A build can emit structured trace events tied to function IDs, revision, obligation and intent. `verve explain <event>` walks back from what happened to the rule and the English request behind it. Trace data respects information-flow labels.
 
 ## Graph and proof reuse
 
-The graph is the source of truth. The AI reads and writes one canonical text view with real names. There are four separate kinds of objects:
+The graph is the source of truth. The AI reads and writes one canonical text view with real names. There are four kinds of objects:
 
 | Object | Holds |
 |---|---|
@@ -148,17 +184,22 @@ The graph is the source of truth. The AI reads and writes one canonical text vie
 | Evidence | The exact obligation, the semantics version and the proof certificate |
 | Intent | The original words, author, time, approved examples, decisions and links to the revisions it touched |
 
-Give a function a stable logical ID across renames and edits. A revision maps each ID to a particular immutable version. Use IDs to follow history and hashes to identify exact contents. Keep names out of semantic hashes when they have no effect on behavior.
+Each function has a stable ID across renames and edits. A revision maps IDs to exact versions. IDs follow history, and hashes identify exact contents. Names stay out of the hash when they don't change behavior.
 
-Proofs are looked up by obligation and semantics version, and cached certificates are rechecked before use. Editing the English or swapping a certificate doesn't change function hashes. When a function's body changes, only that body is re-verified against its contract. Callers that rely only on the unchanged contract keep their proofs.
+Proofs are looked up by obligation and semantics version, and cached certificates are rechecked before use. Editing English or swapping a certificate doesn't change function hashes. When a body changes, only that body is re-verified. Callers that rely only on its unchanged contract keep their proofs.
 
-## Local storage and parallel changes
+## Local storage and parallel agents
 
-A local project needs no account, network or server. Keep the compiler, tests, docs and format definitions in Git. Store each Verve project's graph, revisions, drafts and proof cache in local SQLite. [SQLite allows one writer at a time](https://sqlite.org/lang_transaction.html), so keep writes short and do verification in parallel.
+A project needs no account, network or server. Each project's graph, revisions, drafts and proof cache live in local SQLite. [SQLite allows one writer at a time](https://sqlite.org/lang_transaction.html), so writes stay short and verification runs in parallel.
 
-Define two small interfaces early. The object store puts and retrieves immutable objects by hash and identifies missing objects. The revision store reads named heads and advances a head only if its current revision matches the expected one. Start in memory. Run the same behavioral tests against SQLite and PostgreSQL. Hash canonical Verve objects independently of either database's encoding.
+Two small interfaces come first, in memory:
 
-A draft has a name, a base revision and a current revision. Each edit creates a new immutable version of the changed objects and shares everything else. Multiple agents can use one project directory. Each agent can pin a draft ID to its session or pass it explicitly. There is no shared checkout to switch. Require a draft for edits. Pin reads and builds to a revision and reject edits based on stale draft contents.
+- **Object store:** put and get immutable objects by hash, and report missing ones.
+- **Revision store:** read named heads, and move a head only if it still points where the caller expects.
+
+Hashes don't depend on how the database stores objects, so a server backend can be added later.
+
+A **draft** has a name, a base revision and a current revision. Each edit makes new versions of the changed objects and shares the rest. Many agents work in one folder, each pinned to its own draft. There's no shared checkout. Edits based on stale draft contents are rejected.
 
 ```sh
 verve change begin overdraft --from main
@@ -167,107 +208,42 @@ verve --change overdraft context withdraw
 verve --change receipts check --partial
 verve change impact overdraft
 verve change diff overdraft
-verve change check overdraft
 verve change preview overdraft receipts
 verve change commit overdraft
 ```
 
-Each edit saves a draft revision automatically. A draft can start from another draft's pinned revision. Updating that dependency is explicit and rechecks affected callers. Undo creates a new revision, preserving history. `change commit` integrates a draft into local `main`.
+Integration:
 
-1. Let agents work, build and verify independently. Save draft progress across restarts. Scope temporary outputs by revision, target and build settings. Share checked evidence by obligation.
-2. To integrate, compare the draft, its base and the latest accepted revision. Combine independent edits by logical ID. Surface competing edits to the same definition and conflicting rules for resolution. Preserve both drafts.
-3. Recheck the combined candidate, including dependent contracts, approved examples and policy. Two individually verified changes can still conflict. A receipt formatter that accepts only nonnegative balances may break after overdrafts become legal.
-4. Run expensive work outside the database write transaction. Advance `main` atomically only if the checked inputs, approvals and destination are still current. If they moved, repeat integration against the new revisions. A failed check leaves the accepted program intact.
+1. Agents work, build and verify on their own. Drafts survive restarts. Checked proofs are shared by obligation.
+2. To integrate, compare the draft, its base and the latest `main`. Independent edits combine by ID. Competing edits and conflicting rules are raised for a decision. Both drafts are kept.
+3. The combined result is rechecked, including contracts, examples and policy. Two changes that each verify can still break each other: a receipt formatter that assumes nonnegative balances breaks once overdrafts are legal.
+4. Heavy work runs outside the write transaction. `main` moves only if nothing it depends on has changed. If something has, integration runs again. A failed check never touches `main`.
 
-Exercise this with two concurrent agents, a same-function conflict, a cross-function contract break, a stale write and a restart. Allow previewing two drafts together without publishing either.
-
-For backup and exchange, `verve export` writes a deterministic bundle with a versioned manifest, revision parents and all objects referenced by the selected history, including intent, approvals and evidence. Test `verve import` into an empty store, validate hashes and approval authority, then replay proofs offline. Keep live database files, indexes and build outputs out of Git.
-
-## Optional team server
-
-```text
-Machine A                                  Machine B
-Agents + CLI + local SQLite                Agents + CLI + local SQLite
-           |                                          |
-           +--------------- HTTPS --------------------+
-                              |
-                     Verve collaboration server
-                     Rust first, Verve later
-                              |
-                         PostgreSQL
-```
-
-The server owns the team's accepted revision, published history, shared drafts, permissions and approval policies. Only the server connects to PostgreSQL. Local work continues during an outage. Keep private draft history local by default. Publish the integrated result with its required intent and evidence. Preview which revisions and intent records will be uploaded before sharing.
-
-### Working together
-
-```sh
-# Publish an existing local project and share a draft.
-verve remote add origin https://verve.example.com/banking
-verve push
-verve change share currencies
-
-# On another machine, build on a shared draft.
-verve clone https://verve.example.com/banking
-verve change list --shared
-verve change begin exchange_rates --from currencies
-```
-
-Sharing a draft makes its progress and open obligations visible to authorized teammates. Anyone with access can build on the pinned revision while its author keeps working. Proofs that depend on unfinished work remain conditional. Sharing never advances team `main`.
-
-### Synchronization and publication
-
-1. On clone, pull or push, exchange revision IDs and transfer missing immutable objects over a versioned HTTPS protocol. Check hashes and references. Interrupted transfers can resume without duplicating revisions.
-2. Treat a push as a proposal to integrate with team `main`. Authenticate the caller, check project permissions and apply the same integration rules used locally. The server regenerates the required obligations and independently checks evidence against the combined program. Client status labels carry no authority.
-3. Enforce the team's current approval policy. Reject reachable holes, unverified obligations, missing approvals and invalid evidence. Publish the accepted revision and audit record in one short transaction that checks the expected head, permissions, approvals and policy version. If any have changed, repeat integration and verification against the latest state.
-4. On conflict, retain both histories and return a semantic change report. Pull the latest accepted revision and retry from a new candidate. Test concurrent pushes, disconnected edits, duplicate requests, revoked approvals and backup restoration.
-
-### Running the server in Verve
-
-Start with a self-hostable Rust service backed by PostgreSQL. The long-term goal is to write the collaboration backend itself in Verve. Keep the client protocol, object hashes and PostgreSQL data compatible across the transition.
-
-Start with a pure operation such as computing missing objects. Then port a complete request once Verve supports network I/O, concurrency, database transactions and explicit failure handling. Specify the guarantees expected of PostgreSQL and external libraries at the effect boundary. Verify the server logic against those assumptions and track them in the trust report.
-
-Run both implementations against the same protocol fixtures and isolated copies of the same database. Compare accepted revisions, conflict reports and authorization decisions under concurrent requests and interrupted transactions. Switch only after the Verve implementation passes the same checks and a rollback to Rust has been tested.
-
-Later, let the server coordinate remote AI workers through shared drafts. Track dependencies, pending human decisions, verification results and resource budgets. Apply the same publication checks to every worker.
+`verve export` writes a deterministic bundle of revisions, objects, intent, approvals and evidence. `verve import` into an empty store validates hashes and replays proofs offline. Live database files and build outputs stay out of Git.
 
 ## Milestones
 
 | # | Deliverable | Done when |
 |---|---|---|
-| M0 | Repo reset | `v0` and `v0-final` are saved, and `main` is clean with this plan. |
-| M1 | Proof feasibility | Choose a checkable proof fragment for the demo and validate counterexamples for broken variants. |
-| M2 | Tiny typed IR, text view, interpreter, verifier | Define operation semantics. Verify pure functions with branches, checked math, distinct types and pair returns. Diagnose a broken program, reject mismatched evidence and track typed holes. |
-| M3 | English workflow through the CLI | Run the overdraft demo with in-memory history, semantic change reports and independently checked proofs. Block an unapproved weakening. |
-| M4 | SQLite graph and proof cache | Query context by stable ID and token budget. Replay proofs offline after restart. Reuse proofs on intent edits and invalidate changed obligations or semantics. Test draft isolation and atomic integration. |
-| M5 | Wasm, x86-64 and arm64 backends together | Each output bundles its IR, contracts and certificates. All targets match the interpreter on examples, operation edge cases and generated inputs across repeated runs. |
-| M6 | Memory and a richer IR | Structs, loops, refinements, ownership, heap and slices. Termination, bounds and borrowing rules verify. |
-| M7 | Effects and concurrency | `needs` is enforced. Define process and mailbox guarantees before porting them from v0. Replay a failure from recorded inputs and scheduling decisions. |
-| Later | Translation validation and self-hosting | Compiled functions are validated, then the compiler is rebuilt and verified in Verve. |
+| M0 | Repo reset | Done. |
+| M1 | Proof feasibility | A checkable proof fragment is chosen for the demo, and counterexamples for broken variants are validated. |
+| M2 | Tiny typed IR, text view, interpreter, verifier | Semantics are written down. Pure functions with branches, checked int and decimal math, distinct types and pair returns verify. A broken program gets a useful diagnostic, mismatched evidence is rejected, and holes are tracked. First language card. |
+| M3 | English workflow through the CLI | The overdraft demo runs end to end with change reports and checked proofs. An unapproved weakening is blocked. A fresh model passes the language-card test. |
+| M4 | SQLite graph, proof cache and drafts | Context queries work by stable ID and budget. Proofs replay offline after restart. Several agents edit, preview, undo and integrate drafts in one folder. |
+| M5 | Wasm, x86-64 and arm64 together | Each output bundles its IR, contracts and certificates. All targets match the interpreter on examples, edge cases and generated inputs. Export and import on a fresh machine replay every proof. |
+| M6 | Memory, strings and a richer IR | Structs, loops, refinements, ownership, heap, slices, strings and bytes. Termination, bounds, borrowing and UTF-8 validity verify. |
+| M7 | Effects, foreign functions and concurrency | `needs` is enforced. Foreign functions work with `assumed` contracts in the trust report. Process and mailbox guarantees are defined before porting from v0. A failure replays from recorded inputs. |
+| M8 | Safety limits and runtime answers | Information-flow labels and resource bounds verify. `verve explain` traces a runtime event back to its intent. |
+| Later | | Translation validation. Self-hosting. Data migrations with proofs when stored types change. Opt-in floats if needed. A team server (Rust, then Verve) for sharing drafts and publishing across machines. |
 
 The kernel design waits for M1, because its shape depends on the proof rules the demo really needs.
 
-### Storage and collaboration alongside the language milestones
-
-| When | Done when |
-|---|---|
-| M1–M3 | Define object and revision operations as the demo needs them. Test stale updates in memory. |
-| M4 | Multiple local agents can edit, preview, undo and integrate isolated SQLite drafts in one directory. |
-| M5 | Export and restore a project on a fresh machine. Verify identical object hashes and offline proof replay. |
-| M6 | Two authenticated clients can sync via a Rust server backed by PostgreSQL, share unfinished drafts and recover from interrupted transfers. |
-| M7 | Enforce team roles and approval policies. Race two publications and confirm that a stale candidate cannot overwrite the winner. Test backup and restore. |
-| Later | Port the collaboration server to Verve incrementally. Add remote workers and distributed verification. |
-
 ### M1 experiments
 
-Get cvc5 proofs for signed and unsigned overflow, comparisons, branches, function contracts, loop invariants, termination and slice bounds. Include the withdrawal math and the conversion between machine and math integers. Write the verification conditions by hand, so this can start before the compiler exists.
-
-Deliberately change the withdrawal comparison from `>=` to `>` and try a version that always rejects. Ask for counterexamples and independently evaluate the returned inputs against the contract and broken calculation. Repeat with the interpreter in M2.
-
-Check every Alethe certificate with Carcara. Record tool versions, rules used, unsupported steps, certificate size, solve time and replay time. The [cvc5 Alethe example](https://cvc5.github.io/docs-ci/docs-main/proofs/output_alethe.html) contains `hole` steps. Reject any step the checker can't justify on its own. Confirm that tampered proofs, and proofs for a different obligation, fail.
-
-If the demo needs unsupported rules, narrow the encoding or try a different proof format. Write down the supported fragment, the checker and what's left outside it before designing the kernel.
+- Get cvc5 proofs for signed and unsigned overflow, decimal scaling and rounding, comparisons, branches, contracts, loop invariants, termination and slice bounds. Include the withdrawal math and the conversion between machine and math integers. Write the verification conditions by hand, so this can start before the compiler exists.
+- Break the withdrawal on purpose: `>` instead of `>=`, and a version that always rejects. Check that every returned counterexample really breaks the contract. Repeat with the interpreter in M2.
+- Check every Alethe certificate with Carcara. Record tool versions, rules used, unsupported steps, certificate size, solve time and replay time. The [cvc5 Alethe example](https://cvc5.github.io/docs-ci/docs-main/proofs/output_alethe.html) contains `hole` steps. Reject any step the checker can't justify. Confirm that tampered proofs, and proofs for a different obligation, fail.
+- If the demo needs unsupported rules, narrow the encoding or try another proof format. Write down the supported fragment and what's left out before designing the kernel.
 
 ## Measuring progress
 
@@ -278,8 +254,9 @@ Track:
 - correctness,
 - how often a wrong spec still verifies,
 - how many existing rules survive each change,
+- context used per change as the program grows,
 - repair attempts, time and tokens.
 
-Run the same tasks with and without verifier feedback. Record model and tool versions, so the comparison can be repeated as Verve grows.
+Run the same tasks with and without verifier feedback. Record model and tool versions so results can be repeated.
 
-Benchmark alternative text views of the same graph, including Rust-like syntax, S-expressions, SSA, compact declarative syntax and JSON. Keep one canonical view per experiment. Measure tokens, first-attempt correctness, verification rate, repair attempts, comprehension time and accuracy on follow-up edits across models. Compare full and budgeted context as unrelated code grows. Use the results to select the default view without migrating stored programs.
+**Text-view benchmark.** Compare text views of the same graph: Rust-like, S-expressions, SSA, a compact declarative form and JSON. Measure tokens, first-try correctness, verification rate, repair attempts and accuracy on follow-up edits, across models. Pick the default view from the results. Stored programs never need migrating, because the graph is the source.
