@@ -924,3 +924,131 @@ fn overdraft_demo_end_to_end() {
         "{r:#}"
     );
 }
+
+/// `verve report OLD NEW`: contract changes, callers of changed contracts, old versus new
+/// behavior on the examples, and proof reuse on a second run.
+#[test]
+fn change_report() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/report");
+    let ev = scratch("report");
+    let report = || {
+        let out = Command::new(BIN)
+            .arg("report")
+            .arg(dir.join("old.vv"))
+            .arg(dir.join("new.vv"))
+            .arg("--json")
+            .env("VERVE_EVIDENCE", &ev)
+            .output()
+            .unwrap();
+        let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (out.status.code(), r)
+    };
+    let (code, r) = report();
+    assert_eq!((code, &r["ok"]), (Some(1), &json!(false)), "{r:#}");
+    assert_eq!(r["contracts"][0]["verdict"], "weakened");
+    assert_eq!(r["contracts"][1]["verdict"], "same");
+    // take_ten's own contract didn't change, but it calls withdraw, whose contract did; after
+    // the change it can never be rejected, so its rejection rule is vacuous.
+    assert_eq!(
+        r["affected_callers"],
+        json!([{
+            "function": "take_ten",
+            "calls": [{"callee": "withdraw", "verdict": "weakened"}],
+            "status": "vacuous"
+        }])
+    );
+    assert!(
+        r["behavior"].as_array().unwrap().contains(&json!({
+            "function": "withdraw",
+            "inputs": {"balance": 0, "amount": 1},
+            "old": [false, 0],
+            "new": [true, -1],
+        })),
+        "{r:#}"
+    );
+    assert_eq!(r["check"]["open_obligations"].as_array().unwrap().len(), 1);
+    let (_, again) = report();
+    assert_eq!(again["check"]["reused_proofs"], again["check"]["proofs"]);
+    assert!(again["check"]["proofs"].as_u64().unwrap() > 0);
+
+    // NEW has an unfinished body: not ok, and the hole is listed. An example the new
+    // `requires` allows runs into the hole and says "unfinished".
+    let tmp = scratch("report-hole");
+    let old = "fn f(x: i64) -> i64\n    requires x >= 0\n    ensures result >= 0\n{ x }\n";
+    let new = "fn f(x: i64) -> i64\n    requires x >= 0\n    ensures result >= 1\n{ todo }\n";
+    std::fs::write(tmp.join("old.vv"), old).unwrap();
+    std::fs::write(tmp.join("new.vv"), new).unwrap();
+    let run_report = |a: &str, b: &str| {
+        let out = Command::new(BIN)
+            .arg("report")
+            .arg(tmp.join(a))
+            .arg(tmp.join(b))
+            .arg("--json")
+            .env("VERVE_EVIDENCE", &tmp)
+            .output()
+            .unwrap();
+        let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (out.status.code(), r)
+    };
+    let (code, r) = run_report("old.vv", "new.vv");
+    assert_eq!((code, &r["ok"]), (Some(1), &json!(false)), "{r:#}");
+    assert_eq!(r["check"]["holes"].as_array().unwrap().len(), 1, "{r:#}");
+    assert_eq!(r["behavior"][0]["new"], "unfinished", "{r:#}");
+
+    // Same contract, broken body: the checker's counterexample shows up as behavior.
+    std::fs::write(
+        tmp.join("zero.vv"),
+        "fn f(x: i64) -> i64\n    requires x >= 0\n    ensures result >= 0\n    ensures result == x\n{ 0 }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.join("ident.vv"),
+        "fn f(x: i64) -> i64\n    requires x >= 0\n    ensures result >= 0\n    ensures result == x\n{ x }\n",
+    )
+    .unwrap();
+    let (code, r) = run_report("ident.vv", "zero.vv");
+    assert_eq!((code, &r["ok"]), (Some(1), &json!(false)), "{r:#}");
+    assert_eq!(r["contracts"][0]["verdict"], "same");
+    let b = &r["behavior"][0];
+    assert!(b["old"] != b["new"] && b["new"] == 0, "{r:#}");
+
+    // A changed parameter type: no cross-version replay (it would mix types), no crash.
+    std::fs::write(
+        tmp.join("int.vv"),
+        "fn f(x: i64) -> bool\n    ensures result == (x > 0)\n{ x > 0 }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.join("bool.vv"),
+        "fn f(x: bool) -> bool\n    ensures result == !x\n{ x }\n",
+    )
+    .unwrap();
+    let (code, r) = run_report("int.vv", "bool.vv");
+    assert_eq!(code, Some(1), "{r:#}");
+    assert_eq!(r["contracts"][0]["verdict"], "weakened");
+    assert_eq!(r["behavior"], json!([]));
+
+    // A caller that now uses a newly added helper is listed as affected.
+    std::fs::write(
+        tmp.join("plain.vv"),
+        "fn g(x: i64) -> i64\n    requires x >= 0 && x <= 10\n{ x }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.join("helper.vv"),
+        "fn h(x: i64) -> i64\n    requires x >= 0 && x <= 10\n    ensures result == x\n{ x }\n\
+         fn g(x: i64) -> i64\n    requires x >= 0 && x <= 10\n{ h(x) }\n",
+    )
+    .unwrap();
+    let (_, r) = run_report("plain.vv", "helper.vv");
+    assert_eq!(r["added_functions"], json!(["h"]), "{r:#}");
+    assert_eq!(
+        r["affected_callers"],
+        json!([{"function": "g", "calls": [{"callee": "h", "verdict": "added"}], "status": "proven"}]),
+        "{r:#}"
+    );
+
+    // Identical files: nothing changed, ok.
+    let (code, r) = run_report("old.vv", "old.vv");
+    assert_eq!((code, &r["ok"]), (Some(0), &json!(true)), "{r:#}");
+}

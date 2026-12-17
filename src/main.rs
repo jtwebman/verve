@@ -16,6 +16,7 @@ const USAGE: &str = "usage:
   verve holes FILE [--json]                             list unfinished `todo`s
   verve obligations FILE FUNC                           list a function's proof obligations
   verve compare OLD NEW [FUNC] [--json]                 how contracts changed; without FUNC, all of OLD's
+  verve report OLD NEW [--json]                         change report: contracts, callers, behavior, proofs
   verve learn [TOPIC]                                   print the language card";
 
 const CARD: &str = include_str!("../docs/card.md");
@@ -38,6 +39,7 @@ fn main() {
         ["run", file, func, rest @ ..] => cmd_run(file, func, rest),
         ["holes", file] => cmd_holes(file, flag("--json")),
         ["obligations", file, func] => cmd_obligations(file, func),
+        ["report", old, new] => compare::cmd_report(old, new, flag("--json")),
         ["compare", old, new] => compare::cmd_compare(old, new, None, flag("--json")),
         ["compare", old, new, func] => compare::cmd_compare(old, new, Some(func), flag("--json")),
         ["learn"] => {
@@ -290,13 +292,13 @@ fn model_value(ty: &Ty, base: &str, model: &std::collections::HashMap<String, St
     }
 }
 
-struct Report {
+pub(crate) struct Report {
     obligations: Vec<Value>,
     holes: Vec<Value>,
     func_status: Vec<(String, String)>,
 }
 
-fn check_program(src: &str, p: &Program, tools: &prove::Tools) -> Report {
+pub(crate) fn check_program(src: &str, p: &Program, tools: &prove::Tools) -> Report {
     let mut r = Report {
         obligations: vec![],
         holes: vec![],
@@ -428,7 +430,7 @@ fn inconsistent_at(p: &Program, f: &Func, d: &Value, tools: &prove::Tools) -> Op
 }
 
 /// A JSON value (as `Val::json` writes it) back into a `Val` of type `ty`.
-fn json_val(v: &Value, ty: &Ty) -> Option<Val> {
+pub(crate) fn json_val(v: &Value, ty: &Ty) -> Option<Val> {
     match ty {
         Ty::Pair(a, b) => {
             let xs = v.as_array()?;

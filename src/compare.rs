@@ -28,40 +28,14 @@ pub fn cmd_compare(old_file: &str, new_file: &str, func: Option<&str>, as_json: 
     let Ok((_, new_p)) = load(new_file) else {
         return 2;
     };
-    let names: Vec<&str> = match func {
-        Some(f) => vec![f],
-        None => old_p.funcs.iter().map(|f| f.name.as_str()).collect(),
-    };
     let tools = prove::Tools::from_env(true);
-    let mut reports = vec![];
-    for name in names {
-        let report = match (old_p.func(name), new_p.func(name)) {
-            (Some(old_f), Some(new_f)) => match vc::compare(old_f, &new_p, new_f) {
-                Ok(vcs) => compare_one(&tools, &old_p, old_f, &new_p, new_f, &vcs),
-                Err(e) if func.is_none() => {
-                    json!({"function": name, "verdict": "weakened", "message": e})
-                }
-                Err(e) => {
-                    eprintln!("can't compare `{name}`: {e}");
-                    return 2;
-                }
-            },
-            (Some(_), None) if func.is_none() => {
-                json!({"function": name, "verdict": "weakened", "message": "removed"})
-            }
-            _ => {
-                eprintln!("`{name}` must exist in both files");
-                return 2;
-            }
-        };
-        if !as_json {
-            print_text(&report);
-        }
-        reports.push(report);
+    let Ok(mut reports) = compare_all(&tools, &old_p, &new_p, func) else {
+        return 2;
+    };
+    if !as_json {
+        reports.iter().for_each(print_text);
     }
-    let ok = reports
-        .iter()
-        .all(|r| r["verdict"] == "same" || r["verdict"] == "strengthened");
+    let ok = all_kept(&reports);
     if as_json {
         let out = if func.is_some() {
             reports.pop().unwrap()
@@ -69,6 +43,236 @@ pub fn cmd_compare(old_file: &str, new_file: &str, func: Option<&str>, as_json: 
             json!({"ok": ok, "functions": reports})
         };
         println!("{}", serde_json::to_string_pretty(&out).unwrap());
+    }
+    if ok { 0 } else { 1 }
+}
+
+fn all_kept(reports: &[Value]) -> bool {
+    reports
+        .iter()
+        .all(|r| r["verdict"] == "same" || r["verdict"] == "strengthened")
+}
+
+/// Compare reports for `func`, or for every function in OLD (see `cmd_compare`).
+fn compare_all(
+    tools: &prove::Tools,
+    old_p: &Program,
+    new_p: &Program,
+    func: Option<&str>,
+) -> Result<Vec<Value>, ()> {
+    let names: Vec<&str> = match func {
+        Some(f) => vec![f],
+        None => old_p.funcs.iter().map(|f| f.name.as_str()).collect(),
+    };
+    let mut reports = vec![];
+    for name in names {
+        reports.push(match (old_p.func(name), new_p.func(name)) {
+            (Some(old_f), Some(new_f)) => match vc::compare(old_f, new_p, new_f) {
+                Ok(vcs) => compare_one(tools, old_p, old_f, new_p, new_f, &vcs),
+                Err(e) if func.is_none() => {
+                    json!({"function": name, "verdict": "weakened", "message": e})
+                }
+                Err(e) => {
+                    eprintln!("can't compare `{name}`: {e}");
+                    return Err(());
+                }
+            },
+            (Some(_), None) if func.is_none() => {
+                json!({"function": name, "verdict": "weakened", "message": "removed"})
+            }
+            _ => {
+                eprintln!("`{name}` must exist in both files");
+                return Err(());
+            }
+        });
+    }
+    Ok(reports)
+}
+
+/// `verve report OLD NEW`: the change report the AI turns into English for the human.
+/// Contract changes (from compare), the new version's check (open obligations and how many
+/// proofs were reused from the evidence store), callers of changed contracts, and old versus
+/// new behavior on every example input compare found.
+pub fn cmd_report(old_file: &str, new_file: &str, as_json: bool) -> i32 {
+    let Ok((_, old_p)) = load(old_file) else {
+        return 2;
+    };
+    let Ok((new_src, new_p)) = load(new_file) else {
+        return 2;
+    };
+    let tools = prove::Tools::from_env(true);
+    let Ok(contracts) = compare_all(&tools, &old_p, &new_p, None) else {
+        return 2;
+    };
+    let added: Vec<&str> = new_p
+        .funcs
+        .iter()
+        .filter(|f| old_p.func(&f.name).is_none())
+        .map(|f| f.name.as_str())
+        .collect();
+    let checked = crate::check_program(&new_src, &new_p, &tools);
+    let open: Vec<&Value> = checked
+        .obligations
+        .iter()
+        .filter(|o| o["status"] != "proven")
+        .collect();
+    let proofs = checked
+        .obligations
+        .iter()
+        .filter(|o| o["status"] == "proven")
+        .count();
+    let reused = checked
+        .obligations
+        .iter()
+        .filter(|o| o["status"] == "proven" && o["cached"] == true)
+        .count();
+    // Callers in NEW of a function whose contract changed (or wasn't settled): their proofs
+    // used the old one. Each entry carries the callee's verdict, so "unknown" is never
+    // presented as a change.
+    let changed: Vec<&str> = contracts
+        .iter()
+        .filter(|c| c["verdict"] != "same")
+        .filter_map(|c| c["function"].as_str())
+        .chain(added.iter().copied())
+        .collect();
+    let callers: Vec<Value> = new_p
+        .funcs
+        .iter()
+        .filter_map(|f| {
+            let calls: Vec<String> = vc::generate(&new_p, f)
+                .callees
+                .into_iter()
+                .filter(|c| changed.contains(&c.as_str()))
+                .collect();
+            let status = checked.func_status.iter().find(|(n, _)| *n == f.name)?;
+            let verdicts: Vec<Value> = calls
+                .iter()
+                .map(|c| {
+                    let v = contracts.iter().find(|k| k["function"] == c.as_str());
+                    json!({"callee": c, "verdict": v.map_or(json!("added"), |k| k["verdict"].clone())})
+                })
+                .collect();
+            (!calls.is_empty())
+                .then(|| json!({"function": f.name, "calls": verdicts, "status": status.1}))
+        })
+        .collect();
+    // Old versus new behavior on each example input: the AI can show these as a table.
+    let mut behavior = vec![];
+    for c in &contracts {
+        let (Some(name), Some(old_f), Some(new_f)) = (
+            c["function"].as_str(),
+            c["function"].as_str().and_then(|n| old_p.func(n)),
+            c["function"].as_str().and_then(|n| new_p.func(n)),
+        ) else {
+            continue;
+        };
+        let types = |f: &Func| {
+            (
+                f.params.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>(),
+                f.ret.clone(),
+            )
+        };
+        if types(old_f) != types(new_f) {
+            continue; // can't run one version's inputs on the other
+        }
+        let mut examples: Vec<&Value> = vec![];
+        for key in ["newly_allowed_inputs", "newly_rejected_inputs"] {
+            examples.extend(c[key].get("inputs"));
+        }
+        for key in ["old_guarantees", "new_guarantees"] {
+            for g in c[key].as_array().into_iter().flatten() {
+                examples.extend(g.get("inputs"));
+            }
+        }
+        // Counterexamples from checking NEW, too: a body regression under an unchanged
+        // contract shows up here, not in the contract comparison.
+        examples.extend(
+            checked
+                .obligations
+                .iter()
+                .filter(|o| o["function"] == name)
+                .filter_map(|o| o.get("inputs")),
+        );
+        let mut seen = vec![];
+        for inputs in examples {
+            if seen.contains(&inputs) {
+                continue;
+            }
+            seen.push(inputs);
+            let Some(args) = new_f
+                .params
+                .iter()
+                .map(|(n, t)| crate::json_val(&inputs[n], t))
+                .collect::<Option<Vec<_>>>()
+            else {
+                continue;
+            };
+            let outcome = |p: &Program, f: &Func| match interp::run(p, f, &args) {
+                Ok(Some(v)) => v.json(),
+                Ok(None) => json!("not allowed"),
+                Err(interp::Fail::Hole(_)) => json!("unfinished"),
+                Err(interp::Fail::SpecOverflow(_)) => json!("beyond the interpreter's range"),
+                Err(_) => json!("fails"),
+            };
+            behavior.push(json!({
+                "function": name, "inputs": inputs,
+                "old": outcome(&old_p, old_f), "new": outcome(&new_p, new_f),
+            }));
+        }
+    }
+    // Unfinished code (holes) isn't an obligation, so also require every function proven.
+    let ok = all_kept(&contracts)
+        && open.is_empty()
+        && checked.func_status.iter().all(|(_, s)| s == "proven");
+    let report = json!({
+        "ok": ok,
+        "contracts": contracts,
+        "added_functions": added,
+        "affected_callers": callers,
+        "behavior": behavior,
+        "check": {
+            "functions": checked.func_status.iter().map(|(n, s)| json!({"name": n, "status": s})).collect::<Vec<_>>(),
+            "open_obligations": open,
+            "holes": checked.holes,
+            "proofs": proofs,
+            "reused_proofs": reused,
+        },
+    });
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&report).unwrap());
+    } else {
+        report["contracts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .for_each(print_text);
+        for f in &added {
+            println!("added: {f}");
+        }
+        for c in &callers {
+            println!(
+                "caller {} uses {}: {}",
+                c["function"].as_str().unwrap(),
+                c["calls"],
+                c["status"].as_str().unwrap()
+            );
+        }
+        for b in &behavior {
+            println!(
+                "{} {}: old {} new {}",
+                b["function"].as_str().unwrap(),
+                b["inputs"],
+                b["old"],
+                b["new"]
+            );
+        }
+        for f in &checked.func_status {
+            println!("fn {}: {}", f.0, f.1);
+        }
+        println!(
+            "open obligations: {}  proofs: {proofs} ({reused} reused)",
+            open.len()
+        );
     }
     if ok { 0 } else { 1 }
 }
