@@ -1481,3 +1481,76 @@ fn contract_division_meaning() {
     let (code, r) = compare_json(&many, "fn f() -> i64\n{ 1 }\n", "f", &ev);
     assert_eq!((code, &r["verdict"]), (1, &json!("weakened")), "{r:#}");
 }
+
+/// `verve why`: the facts a proven obligation needs, each needed (checked by re-proving
+/// without it), and the ones it doesn't.
+#[test]
+fn why_names_needed_facts() {
+    let ev = scratch("why");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let why = |file: &str, ob: &str| {
+        Command::new(BIN)
+            .arg("why")
+            .arg(root.join(file))
+            .args([ob, "--json"])
+            .env("VERVE_EVIDENCE", &ev)
+            .output()
+            .unwrap()
+    };
+    let names = |r: &Value, k: &str| -> Vec<String> {
+        r[k].as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let out = why("examples/withdraw.vv", "withdraw.range[0]");
+    assert!(out.status.success(), "{out:?}");
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(names(&r, "needed"), ["parameter types", "requires[0]"]);
+    assert_eq!(names(&r, "not_needed"), ["requires[1]"]);
+
+    // A caller's proof names the exact callee guarantee it uses.
+    let out = why("tests/report/new.vv", "take_ten.ensures[0]");
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let needed = names(&r, "needed");
+    assert!(
+        needed.contains(&"call(withdraw).ensures.reject_unchanged".to_string()),
+        "{r:#}"
+    );
+    assert!(
+        !needed.contains(&"call(withdraw).ensures.debit_on_accept".to_string()),
+        "{r:#}"
+    );
+    assert!(
+        names(&r, "not_needed").contains(&"requires[0]".to_string()),
+        "{r:#}"
+    );
+
+    // A contract divisor's proof names the earlier clause that guards it.
+    let file = ev.join("wy.vv");
+    std::fs::create_dir_all(&ev).unwrap();
+    std::fs::write(
+        &file,
+        "fn f(x: i64, y: i64) -> i64\n    requires y != 0\n    requires x / y > 0\n{ 1 }\n",
+    )
+    .unwrap();
+    let out = why(file.to_str().unwrap(), "f.divisor[0]");
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(names(&r, "needed"), ["requires[0]"], "{r:#}");
+
+    // Not a proof, no such obligation, not proven.
+    assert_eq!(
+        why("tests/report/new.vv", "take_ten.ensures[0].premise")
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(why("tests/report/new.vv", "nope").status.code(), Some(2));
+    assert_eq!(
+        why("tests/cases/div.vv", "by_zero.divisor[0]")
+            .status
+            .code(),
+        Some(1)
+    );
+}

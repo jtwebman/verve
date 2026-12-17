@@ -6,6 +6,7 @@ mod mutants;
 mod prove;
 mod syntax;
 mod vc;
+mod why;
 
 use interp::{Fail, Val};
 use serde_json::{Value, json};
@@ -20,6 +21,7 @@ const USAGE: &str = "usage:
   verve compare OLD NEW [FUNC] [--json]                 how contracts changed; without FUNC, all of OLD's
   verve report OLD NEW [--json]                         change report: contracts, callers, behavior, proofs
   verve context FILE FUNC [--budget=N] [--json]         what to read to work on FUNC, within N tokens
+  verve why FILE OBLIGATION [--json]                    which facts a proven obligation needs
   verve mutants FILE FUNC [--json]                      break FUNC's code; list changes its contract misses
   verve learn [TOPIC]                                   print the language card";
 
@@ -57,6 +59,7 @@ fn main() {
             }
         },
         ["mutants", file, func] => mutants::cmd_mutants(file, func, flag("--json")),
+        ["why", file, obligation] => why::cmd_why(file, obligation, flag("--json")),
         ["report", old, new] => compare::cmd_report(old, new, flag("--json")),
         ["compare", old, new] => compare::cmd_compare(old, new, None, flag("--json")),
         ["compare", old, new, func] => compare::cmd_compare(old, new, Some(func), flag("--json")),

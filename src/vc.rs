@@ -43,6 +43,35 @@ pub enum Kind {
     CallPre(String, usize, usize),
 }
 
+/// Where a fact in an obligation comes from (for `verve why`). A callee is its index in
+/// `Program::funcs`, so tags stay small however long its name is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Why {
+    /// Defines a fresh constant (a `let`, an operation's result, a quotient, a named
+    /// condition): always satisfiable, so never a reason.
+    Def,
+    /// The parameters are i64s (their types).
+    Params,
+    /// The function's own `requires` clause i.
+    Requires(usize),
+    /// An earlier operation in the body stayed in i64 (each has its own obligation).
+    Arith,
+    /// An earlier divisor in the body was nonzero (each has its own obligation).
+    Divisor,
+    /// An earlier divisor in the function's own contract was nonzero (its own obligation).
+    ContractDivisor,
+    /// Call `nth` to the callee met its `requires` clause i (its own obligation):
+    /// (callee, clause, nth).
+    CallPre(usize, usize, usize),
+    /// Call `nth` to the callee returned an i64: (callee, nth).
+    CallResult(usize, usize),
+    /// Call `nth` to the callee: its `ensures` clause i holds. (callee, clause, nth).
+    CallEnsures(usize, usize, usize),
+    /// The function's own `ensures` clause i had a value and held (assumed only by a later
+    /// clause's divisor goals).
+    Ensures(usize),
+}
+
 #[derive(Clone, Debug)]
 pub struct Obligation {
     pub func: String,
@@ -51,6 +80,9 @@ pub struct Obligation {
     pub lo: usize, // source span the obligation is about
     pub hi: usize,
     pub smt: String,
+    /// Where each `assert` in `smt` comes from, in order, except the last (the claim or the
+    /// premise; a `Vacuity` problem has no such last one).
+    pub why: Vec<Why>,
 }
 
 #[derive(Clone, Debug)]
@@ -85,12 +117,24 @@ fn in_range(t: &str) -> String {
 struct Gen<'a> {
     prog: &'a Program,
     decls: Vec<String>,
-    // kind, span, path condition, goal, how many `ran` facts held before it
-    goals: Vec<(Kind, usize, usize, Vec<String>, String, usize)>,
+    // kind, span, path condition, goal, how many `ran` facts held before it, and what else it
+    // may assume (a contract divisor: the clauses and divisors before it)
+    #[allow(clippy::type_complexity)]
+    goals: Vec<(
+        Kind,
+        usize,
+        usize,
+        Vec<String>,
+        String,
+        usize,
+        Vec<(Why, String)>,
+    )>,
     /// Facts about what already ran, in evaluation order: `let` and op-result definitions, "this
     /// op's result was an i64" (under its path condition; running stops at the first overflow),
     /// and each call's result range and contract. A goal may assume only the facts from before it.
     ran: Vec<String>,
+    /// Where each fact in `ran` comes from.
+    why: Vec<Why>,
     holes: Vec<Hole>,
     /// `let`s in scope at the current point, innermost last.
     lets: Vec<(String, Ty)>,
@@ -98,15 +142,21 @@ struct Gen<'a> {
     calls: HashMap<String, usize>,
     fresh: usize,
     nonlinear: bool,
-    /// While translating the function's own contract clause: what that clause may assume (the
-    /// clauses before it). Its `/` and `%` then get a nonzero-divisor goal. `None` elsewhere
-    /// (callee contracts, comparisons): there a zero divisor just leaves the result unknown.
-    wd: Option<Vec<String>>,
+    /// While translating the function's own contract clause: what its divisor goals may
+    /// assume (the clauses before it, and its divisors met so far), each with its origin. Its
+    /// `/` and `%` then get a nonzero-divisor goal. `None` elsewhere (callee contracts,
+    /// comparisons): there a zero divisor just leaves the result unknown.
+    wd: Option<Vec<(Why, String)>>,
     /// While translating a clause with `clause`: one `(=> path nonzero)` per divisor met.
     guards: Option<Vec<String>>,
 }
 
 impl Gen<'_> {
+    fn fact(&mut self, why: Why, fact: String) {
+        self.ran.push(fact);
+        self.why.push(why);
+    }
+
     fn declare(&mut self, base: &str, ty: &Ty) -> T {
         match ty {
             Ty::Pair(a, b) => T::P(
@@ -136,7 +186,7 @@ impl Gen<'_> {
                 self.equate(a0, b0);
                 self.equate(a1, b1);
             }
-            _ => self.ran.push(format!("(= {} {})", a.s(), b.s())),
+            _ => self.fact(Why::Def, format!("(= {} {})", a.s(), b.s())),
         }
     }
 
@@ -176,6 +226,12 @@ impl Gen<'_> {
             }
             ExprKind::Call(name, args) => {
                 let callee = self.prog.func(name).unwrap();
+                let id = self
+                    .prog
+                    .funcs
+                    .iter()
+                    .position(|g| g.name == *name)
+                    .unwrap();
                 let nth = {
                     let n = self.calls.entry(name.clone()).or_insert(0);
                     *n += 1;
@@ -198,26 +254,41 @@ impl Gen<'_> {
                         pc.to_vec(),
                         t.clone(),
                         self.ran.len(),
+                        vec![],
                     ));
                     // A call stops at its first broken `requires`, so later ones may assume this held.
-                    self.ran.push(format!("(=> {} {t})", and(pc)));
+                    self.fact(Why::CallPre(id, i, nth), format!("(=> {} {t})", and(pc)));
                     reqs.push(t);
                 }
                 let r = self.declare(&format!("call_{name}"), &callee.ret);
                 // Whatever the callee returns is an i64. Like the contract below, this is an
                 // ordered fact: only goals after the call may use it, so a broken callee
                 // contract can't make an earlier goal look proven.
-                ranges(&r, &callee.ret, &mut self.ran);
+                let mut rs = vec![];
+                ranges(&r, &callee.ret, &mut rs);
+                for fact in rs {
+                    self.fact(Why::CallResult(id, nth), fact);
+                }
                 cenv.insert("result".into(), r.clone());
                 let ens: Vec<String> = callee
                     .ensures
                     .iter()
                     .map(|q| self.clause(callee, q, &cenv))
                     .collect();
-                // Assume the callee's contract only where the call runs and its `requires` hold.
+                // Assume the callee's contract only where the call runs and its `requires` hold,
+                // one fact per clause so `verve why` can name the clause a proof uses.
+                // With several clauses the premise is named once, not copied into each.
                 let mut prem = pc.to_vec();
                 prem.extend(reqs);
-                self.ran.push(format!("(=> {} {})", and(&prem), and(&ens)));
+                let mut prem = and(&prem);
+                if ens.len() > 1 {
+                    let c = self.declare("prem", &Ty::Bool).s().to_string();
+                    self.fact(Why::Def, format!("(= {c} {prem})"));
+                    prem = c;
+                }
+                for (i, t) in ens.iter().enumerate() {
+                    self.fact(Why::CallEnsures(id, i, nth), format!("(=> {prem} {t})"));
+                }
                 r
             }
             ExprKind::Unary(UnOp::Not, a) => {
@@ -325,7 +396,7 @@ impl Gen<'_> {
         }
         parts.push(t);
         let c = self.declare("clause", &Ty::Bool).s().to_string();
-        self.ran.push(format!("(= {c} {})", and(&parts)));
+        self.fact(Why::Def, format!("(= {c} {})", and(&parts)));
         c
     }
 
@@ -350,7 +421,7 @@ impl Gen<'_> {
             return t;
         }
         let c = self.declare("path", &Ty::Bool).s().to_string();
-        self.ran.push(format!("(= {c} {t})"));
+        self.fact(Why::Def, format!("(= {c} {t})"));
         c
     }
 
@@ -362,11 +433,12 @@ impl Gen<'_> {
         }
         let v = self.declare("op", &Ty::I64).s().to_string();
         // Defined only where it runs, so a dead branch can't force a huge value into models.
-        self.ran.push(if pc.is_empty() {
+        let def = if pc.is_empty() {
             format!("(= {v} {t})")
         } else {
             format!("(=> {} (= {v} {t}))", and(pc))
-        });
+        };
+        self.fact(Why::Def, def);
         self.range(e, pc, &v);
         v
     }
@@ -380,21 +452,16 @@ impl Gen<'_> {
     /// and `r` are left unconstrained, which can only make a claim harder to prove.
     fn div(&mut self, e: &Expr, pc: &[String], op: BinOp, x: &str, y: &str, code: bool) -> String {
         let nonzero = format!("(not (= {y} 0))");
-        let goal_pc = if code {
-            Some(pc.to_vec())
-        } else {
-            self.wd
-                .as_ref()
-                .map(|before| before.iter().chain(pc).cloned().collect())
-        };
-        if let Some(goal_pc) = goal_pc {
+        let assume = if code { Some(vec![]) } else { self.wd.clone() };
+        if let Some(assume) = assume {
             self.goals.push((
                 Kind::Divisor,
                 e.lo,
                 e.hi,
-                goal_pc,
+                pc.to_vec(),
                 nonzero.clone(),
                 self.ran.len(),
+                assume,
             ));
         }
         if !code {
@@ -402,7 +469,7 @@ impl Gen<'_> {
             if let Some(before) = self.wd.as_mut() {
                 // A clause is evaluated in order and stops at a zero divisor, so its later
                 // divisor goals may assume this one wasn't zero (where it was evaluated).
-                before.push(guard.clone());
+                before.push((Why::ContractDivisor, guard.clone()));
             }
             if let Some(guards) = self.guards.as_mut() {
                 guards.push(guard);
@@ -412,8 +479,10 @@ impl Gen<'_> {
         here.push(nonzero);
         if code {
             // Running stops at a zero divisor, so later goals may assume it wasn't.
-            self.ran
-                .push(format!("(=> {} {})", and(pc), here.last().unwrap()));
+            self.fact(
+                Why::Divisor,
+                format!("(=> {} {})", and(pc), here.last().unwrap()),
+            );
         }
         let q = self.declare("div_q", &Ty::I64).s().to_string();
         let r = self.declare("div_r", &Ty::I64).s().to_string();
@@ -439,7 +508,7 @@ impl Gen<'_> {
             _ => self.nonlinear = true,
         }
         for fact in facts {
-            self.ran.push(format!("(=> {} {fact})", and(&here)));
+            self.fact(Why::Def, format!("(=> {} {fact})", and(&here)));
         }
         if op == BinOp::Div {
             // Only i64::MIN / -1 leaves i64; a remainder always fits.
@@ -456,12 +525,13 @@ impl Gen<'_> {
         let r = in_range(t);
         let n = self.ran.len();
         self.goals
-            .push((Kind::Range, e.lo, e.hi, pc.to_vec(), r.clone(), n));
-        self.ran.push(if pc.is_empty() {
+            .push((Kind::Range, e.lo, e.hi, pc.to_vec(), r.clone(), n, vec![]));
+        let fact = if pc.is_empty() {
             r
         } else {
             format!("(=> {} {r})", and(pc))
-        });
+        };
+        self.fact(Why::Arith, fact);
     }
 }
 
@@ -509,6 +579,7 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
         decls: vec![],
         goals: vec![],
         ran: vec![],
+        why: vec![],
         holes: vec![],
         lets: vec![],
         calls: HashMap::new(),
@@ -531,12 +602,14 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
     // values (their divisors, collected in `g.wd` as they're met) and were true.
     let mut reqs: Vec<String> = vec![];
     let mut before = vec![];
-    g.guards = Some(vec![]);
-    for r in &f.requires {
+    let mut req_guards = vec![];
+    for (i, r) in f.requires.iter().enumerate() {
         g.wd = Some(before);
+        g.guards = Some(vec![]);
         let t = g.tr(f, r, &env, &[], false).s().to_string();
         before = g.wd.take().unwrap();
-        before.push(t.clone());
+        req_guards.extend(g.guards.take().unwrap().into_iter().map(|gd| (i, gd)));
+        before.push((Why::Requires(i), t.clone()));
         reqs.push(t);
     }
     // Contracts can't call functions, so every goal so far is a divisor in `requires`. Those
@@ -546,8 +619,12 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
     // everything after it may assume those divisors (where evaluated) are nonzero. If one can
     // be zero, its own goal fails and so does the function. One `(=> path nonzero)` each: with
     // every clause asserted, that means the same as guarding each by the ones before it.
-    g.ran.extend(g.guards.take().unwrap());
+    for (i, gd) in req_guards {
+        g.fact(Why::Requires(i), gd);
+    }
     header.extend(reqs.iter().map(|r| format!("(assert {r})")));
+    let mut header_why = vec![Why::Params; param_ranges];
+    header_why.extend((0..reqs.len()).map(Why::Requires));
     let req_facts = g.ran.len(); // `let`s and divisions inside `requires`; the vacuity query needs them
 
     let body = g.tr(f, &f.body, &env, &[], true);
@@ -558,10 +635,10 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
         g.wd = Some(before);
         let t = g.tr(f, q, &env, &[], false).s().to_string();
         before = g.wd.take().unwrap();
-        before.push(t.clone());
+        before.push((Why::Ensures(i), t.clone()));
         // `ensures` is about normal returns, so every op the body ran stayed in range.
         g.goals
-            .push((Kind::Ensures(i), q.lo, q.hi, vec![], t, usize::MAX));
+            .push((Kind::Ensures(i), q.lo, q.hi, vec![], t, usize::MAX, vec![]));
         // `A ==> B` checks nothing if no run makes `A` true.
         if let ExprKind::Binary(BinOp::Implies, a, _) = &q.kind {
             // Reachable means `A` has a value and is true on some run.
@@ -570,6 +647,14 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
         }
     }
 
+    let why = |n: usize, with_req: bool| -> Vec<Why> {
+        let h = if with_req {
+            header_why.len()
+        } else {
+            param_ranges
+        };
+        header_why[..h].iter().chain(&g.why[..n]).cloned().collect()
+    };
     let logic = if g.nonlinear { "QF_NIA" } else { "QF_LIA" };
     let pre = format!(
         "(set-logic {logic})\n{}\n{}\n",
@@ -594,11 +679,14 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
                 .map(|r| format!("(assert {r})\n"))
                 .collect::<String>()
         ),
+        why: why(req_facts, true),
     }];
     let mut ranges = 0;
     let mut divisors = 0;
     let n_req = req_goals.len();
-    for (k, (kind, lo, hi, pc, goal, ran)) in req_goals.into_iter().chain(g.goals).enumerate() {
+    for (k, (kind, lo, hi, pc, goal, ran, assume)) in
+        req_goals.into_iter().chain(g.goals).enumerate()
+    {
         let name = match &kind {
             Kind::Ensures(i) => format!("{}.{}", f.name, f.ensures_name(*i)),
             Kind::Range => {
@@ -627,8 +715,10 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
         } else {
             format!("(=> {} {goal})", and(&pc))
         };
-        let earlier: String = g.ran[..ran.min(g.ran.len())]
+        let ran = ran.min(g.ran.len());
+        let earlier: String = g.ran[..ran]
             .iter()
+            .chain(assume.iter().map(|(_, a)| a))
             .map(|r| format!("(assert {r})\n"))
             .collect();
         let pre = if k < n_req { &pre_no_req } else { &pre };
@@ -640,6 +730,10 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
             lo,
             hi,
             smt,
+            why: why(ran, k >= n_req)
+                .into_iter()
+                .chain(assume.into_iter().map(|(w, _)| w))
+                .collect(),
         });
     }
     let all: String = g.ran.iter().map(|r| format!("(assert {r})\n")).collect();
@@ -651,6 +745,7 @@ pub fn generate(p: &Program, f: &Func) -> FuncVcs {
             lo,
             hi,
             smt: format!("{pre}{all}(assert {t})\n(check-sat)\n"),
+            why: why(g.ran.len(), true),
         });
     }
     let mut callees = Vec::new();
@@ -701,6 +796,7 @@ pub fn compare(old_f: &Func, new_p: &Program, new_f: &Func) -> Result<CompareVcs
         decls: vec![],
         goals: vec![],
         ran: vec![],
+        why: vec![],
         holes: vec![],
         lets: vec![],
         calls: HashMap::new(),
@@ -796,6 +892,7 @@ pub fn consistency(
         decls: vec![],
         goals: vec![],
         ran: vec![],
+        why: vec![],
         holes: vec![],
         lets: vec![],
         calls: HashMap::new(),
@@ -881,5 +978,29 @@ mod tests {
                 .collect::<String>()
         );
         assert!(smt_bytes(&ifs) < 250_000_000, "{}", smt_bytes(&ifs));
+    }
+
+    /// A callee's call premise is named once, not copied into each `ensures` fact: 200 calls
+    /// to a callee with a 100-conjunct `requires` and 200 `ensures` (7.8 GB of premise text
+    /// when copied).
+    #[test]
+    fn call_premise_named_once() {
+        let callee = format!(
+            "fn h(x: i64) -> i64\n    requires {}\n{}{{ x }}\n",
+            vec!["x < 1000"; 100].join(" && "),
+            "    ensures result == x\n".repeat(200)
+        );
+        let src = format!(
+            "{callee}fn f(x: i64) -> i64\n    requires x < 1000\n{{\n{}    x\n}}\n",
+            (0..200)
+                .map(|i| format!("    let a{i}: i64 = h(x);\n"))
+                .collect::<String>()
+        );
+        let mut p = parse(&src).unwrap();
+        crate::check::check(&mut p).unwrap();
+        let f = p.func("f").unwrap();
+        // The last call's precondition sees every earlier call's facts.
+        let last = generate(&p, f).obligations.into_iter().last().unwrap();
+        assert!(last.smt.len() < 10_000_000, "{}", last.smt.len());
     }
 }
