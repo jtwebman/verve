@@ -1,0 +1,8 @@
+// expect: digitSum=proven
+// cvc5 prints proofs for mixed divisions with Int terms in Real arithmetic; the sort repair
+// fixes them and strict Carcara checks the result.
+fn digitSum(x: i64) -> i64
+    requires small: x >= 0 && x < 1000
+    ensures sum: result == x / 10 + x % 10
+    ensures nonNegative: result >= 0
+{ x / 10 + x % 10 }

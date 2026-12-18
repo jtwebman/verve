@@ -226,19 +226,36 @@ fn solve(
                 return Outcome::Unsupported(format!("{note}proof has unchecked `hole` steps"));
             }
             let tmp = t.evidence.join(format!("{h}.alethe.new"));
-            let _ = std::fs::write(&tmp, &steps);
-            match carcara(t, &tmp, problem) {
-                Ok(()) => {
-                    let _ = std::fs::rename(&tmp, proof);
-                    Outcome::Proven {
-                        cached: false,
-                        proof_bytes: steps.len(),
+            let check = |steps: &str| {
+                let _ = std::fs::write(&tmp, steps);
+                let r = carcara(t, &tmp, problem);
+                match r {
+                    Ok(()) => {
+                        let _ = std::fs::rename(&tmp, proof);
+                    }
+                    Err(_) => {
+                        let _ = std::fs::remove_file(&tmp);
                     }
                 }
-                Err(e) => {
-                    let _ = std::fs::remove_file(&tmp);
-                    Outcome::Unsupported(format!("{note}{e}"))
+                r.map(|()| Outcome::Proven {
+                    cached: false,
+                    proof_bytes: steps.len(),
+                })
+            };
+            // A sort error is usually cvc5 mixing Int terms into Real arithmetic: repair that
+            // and let strict Carcara judge the result like any proof.
+            match check(&steps) {
+                Ok(o) => o,
+                Err(e) if e.contains("sort error") => {
+                    match crate::sortfix::repair(smt, &steps).map(|f| check(&f)) {
+                        Some(Ok(o)) => o,
+                        Some(Err(e2)) => Outcome::Unsupported(format!(
+                            "{note}{e} (and after repairing Int/Real sorts: {e2})"
+                        )),
+                        None => Outcome::Unsupported(format!("{note}{e}")),
+                    }
                 }
+                Err(e) => Outcome::Unsupported(format!("{note}{e}")),
             }
         }
         Some("sat") => {

@@ -6,6 +6,7 @@ mod examples;
 mod interp;
 mod mutants;
 mod prove;
+mod sortfix;
 mod syntax;
 mod vc;
 mod why;
