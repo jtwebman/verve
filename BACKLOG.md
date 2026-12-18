@@ -89,6 +89,7 @@ Decided 2026-12-17:
 - [ ] Git keeps a deterministic export bundle for sharing and backup; hooks and the review gate check the bundle.
 - [ ] Facts stored once by hash; problems built on demand (see Obligation size).
 - [ ] `history` (from M3).
+- [ ] Assets (files, images): objects in the store named by the hash of their bytes, added with a name in a namespace (`verve asset add logo.png --as ui.logo`), versioned like code; code refers to them by name, the checker knows the exact bytes, and builds pack them (M5). Small ones (up to about 1 MB) in SQLite, big ones in a folder next to it named by hash. Backup for now: copy the database and that folder somewhere (ask the human where). Syncing databases between machines, and replacing parts of GitHub, comes later (team server).
 - Later (M6, with structs and enums): Elixir-style clauses with guards, with a proof that every input matches a clause.
 
 ## M6 notes (decided direction, 2026-12-17)
