@@ -128,10 +128,12 @@ impl Fix {
                 if let Some(r) = self.real_names.get(a) {
                     return S::A(r.clone());
                 }
+                // The name is reserved before its body is built, so a malformed definition
+                // that refers to itself ends (Carcara then rejects it) instead of looping.
                 let def = self.defs[a].clone();
-                let body = self.realify(&def);
                 let r = format!("{}{}", self.prefix, self.real_names.len());
                 self.real_names.insert(a.clone(), r.clone());
+                let body = self.realify(&def);
                 self.defs.insert(r.clone(), body);
                 S::A(r)
             }
@@ -314,6 +316,12 @@ mod tests {
             "(step t1 (cl (= (! (+ x 1) :named @p_1) y)) :rule hole)\n\
              (step t2 (cl (< (* 1/2 (! (+ (to_real x) 1/1) :named @vr_0)) 1/1) (= @p_1 y)) :rule hole)\n"
         );
+    }
+
+    #[test]
+    fn self_referring_names_end() {
+        let proof = "(step t1 (cl (< (* 1/2 (! (+ 1 @p_1) :named @p_1)) 1/1)) :rule hole)\n";
+        assert!(repair(P, proof).is_some());
     }
 
     #[test]
